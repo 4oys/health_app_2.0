@@ -14,7 +14,6 @@ class DashboardScreen extends StatelessWidget {
     required this.user,
     required this.entries,
     required this.activity,
-    this.samsungActiveCalories,
     required this.date,
     required this.waterMl,
     required this.lastWaterAdditionMl,
@@ -28,7 +27,6 @@ class DashboardScreen extends StatelessWidget {
   final UserProfile user;
   final List<FoodEntry> entries;
   final DailyDeviceHealth activity;
-  final int? samsungActiveCalories;
   final bool healthConnected;
   final bool healthSyncEnabled;
   final DateTime date;
@@ -43,7 +41,7 @@ class DashboardScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final kcal = entries.fold<double>(0, (sum, e) => sum + e.kcal).round();
     final targets = HealthCalculations.nutritionTargets(user);
-    final activityCalories = samsungActiveCalories ?? 0;
+    final activityCalories = activity.burnedCalories ?? 0;
     final usesSamsungActivity = activityCalories > 0;
     final calorieTarget = targets.calories + activityCalories;
     final remaining = HealthCalculations.remainingCalories(
@@ -95,7 +93,7 @@ class DashboardScreen extends StatelessWidget {
             activity.readFailed
                 ? '●  Часть данных здоровья недоступна'
                 : healthConnected
-                ? '●  Данные системы здоровья'
+                ? '●  Данные активности подключены'
                 : '●  Синхронизация включена, данных за день нет',
             style: TextStyle(fontSize: 11, color: context.colors.green),
           ),
@@ -179,10 +177,7 @@ class DashboardScreen extends StatelessWidget {
                   ),
                   Expanded(
                     child: _EnergyValue(
-                      value:
-                          (samsungActiveCalories ?? activity.burnedCalories)
-                              ?.toString() ??
-                          '—',
+                      value: activity.burnedCalories?.toString() ?? '—',
                       label: 'Потрачено',
                     ),
                   ),
@@ -214,37 +209,16 @@ class DashboardScreen extends StatelessWidget {
         const SizedBox(height: 10),
         AppCard(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: IntrinsicHeight(
-            child: Row(
-              children: [
-                Expanded(
-                  child: _ActivityMetric(
-                    icon: Icons.favorite_border,
-                    label: 'Пульс',
-                    value: activity.heartRate == null
-                        ? 'Нет данных'
-                        : '${activity.heartRate} уд/мин',
-                    detail: activity.heartRate == null
-                        ? null
-                        : 'Последнее измерение',
-                  ),
-                ),
-                VerticalDivider(width: 20, color: context.colors.cardOutline),
-                Expanded(
-                  child: _ActivityMetric(
-                    icon: Icons.directions_walk_outlined,
-                    label: 'Шаги',
-                    value: activity.steps == null
-                        ? 'Нет данных'
-                        : '${activity.steps} шагов',
-                    detail: 'Цель: 10 000 шагов',
-                    progress: activity.steps == null
-                        ? null
-                        : HealthCalculations.progress(activity.steps!, 10000),
-                  ),
-                ),
-              ],
-            ),
+          child: _ActivityMetric(
+            icon: Icons.directions_walk_outlined,
+            label: 'Шаги',
+            value: activity.steps == null
+                ? 'Нет данных'
+                : '${activity.steps} шагов',
+            detail: 'Цель: 10 000 шагов',
+            progress: activity.steps == null
+                ? null
+                : HealthCalculations.progress(activity.steps!, 10000),
           ),
         ),
         const SizedBox(height: 10),

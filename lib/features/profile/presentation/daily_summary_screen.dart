@@ -127,41 +127,6 @@ class _DailySummaryScreenState extends State<DailySummaryScreen> {
                   'Включите «Напоминания» в настройках, чтобы получать итоги дня.',
                 ),
               ),
-            const SizedBox(height: 12),
-            AppCard(
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Шаги в итогах дня'),
-                subtitle: Text(
-                  settings.stepsGranted
-                      ? 'Данные будут обновляться через Health Connect.'
-                      : settings.canRequestSteps
-                      ? 'Разрешите ANVIA читать шаги, когда приложение закрыто.'
-                      : settings.phoneStepsEnabled
-                      ? 'Используется подсчёт шагов с телефона.'
-                      : 'Подключите шаги в Health Connect, чтобы видеть их в итогах.',
-                ),
-                trailing: settings.stepsGranted
-                    ? const Icon(Icons.check)
-                    : null,
-                onTap:
-                    _busy || settings.stepsGranted || !settings.canRequestSteps
-                    ? null
-                    : () => _update(() async {
-                        final granted =
-                            await DeviceServices.allowSummarySteps();
-                        if (!granted && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Фоновый доступ к шагам не предоставлен.',
-                              ),
-                            ),
-                          );
-                        }
-                      }),
-              ),
-            ),
           ],
         );
       },

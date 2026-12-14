@@ -11,6 +11,28 @@ class DeviceServices {
   static bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
+  static Future<String?> loadAccountToken() async {
+    if (!_isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<String>('loadAccountToken');
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  static Future<void> saveAccountToken(String? token) async {
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('saveAccountToken', {'token': token});
+    } on PlatformException catch (error) {
+      debugPrint('Не удалось сохранить сессию ANVIA: ${error.code}');
+    } on MissingPluginException {
+      // Local use is still possible.
+    }
+  }
+
   static Future<void> setLaunchDarkMode(bool dark) async {
     if (!_isAndroid) return;
     try {
@@ -22,33 +44,32 @@ class DeviceServices {
     }
   }
 
-  static Future<Map<String, bool>> healthStatus({bool? enable}) async {
-    if (!_isAndroid) return {};
-    return await _channel.invokeMapMethod<String, bool>(
-          enable == null ? 'healthStatus' : 'setHealthEnabled',
-          enable == null ? null : {'enabled': enable},
-        ) ??
-        {};
-  }
-
-  static Future<void> openHealthConnectStore() =>
-      _channel.invokeMethod<void>('openHealthConnectStore');
-
-  static Future<Map<String, bool>> phoneStepsStatus({bool? enable}) async {
-    if (!_isAndroid) return {};
-    return await _channel.invokeMapMethod<String, bool>(
-          enable == null ? 'phoneStepsStatus' : 'setPhoneStepsEnabled',
-          enable == null ? null : {'enabled': enable},
-        ) ??
-        {};
-  }
-
   static Future<bool> activitySourcesEnabled() async =>
       _isAndroid &&
       (await _channel.invokeMethod<bool>('activitySourcesEnabled') ?? false);
 
   static Future<void> setActivitySourcesEnabled(bool enabled) => _channel
       .invokeMethod<void>('setActivitySourcesEnabled', {'enabled': enabled});
+
+  static bool get supportsActivitySources => _isAndroid;
+
+  static Future<Map<String, bool>> healthConnectStatus() async {
+    if (!_isAndroid) return {};
+    return await _channel.invokeMapMethod<String, bool>(
+          'healthConnectStatus',
+        ) ??
+        {};
+  }
+
+  static Future<bool> connectHealthConnect() async =>
+      await _channel.invokeMethod<bool>('connectHealthConnect') ?? false;
+
+  static Future<bool> allowHealthConnectBackground() async =>
+      await _channel.invokeMethod<bool>('allowHealthConnectBackground') ??
+      false;
+
+  static Future<void> openHealthConnectStore() =>
+      _channel.invokeMethod<void>('openHealthConnectStore');
 
   static Future<bool> samsungActivityConnected() async {
     if (!_isAndroid) return false;
@@ -67,21 +88,10 @@ class DeviceServices {
   static Future<bool> connectSamsungCalories() async =>
       await _channel.invokeMethod<bool>('connectSamsungCalories') ?? false;
 
-  static Future<int?> readSamsungCalories(DateTime date) async {
-    final start = DateTime(date.year, date.month, date.day);
-    final end = DateTime(date.year, date.month, date.day + 1);
-    try {
-      return await _channel.invokeMethod<int>('readSamsungCalories', {
-        'start': start.millisecondsSinceEpoch,
-        'end': end.millisecondsSinceEpoch,
-      });
-    } on PlatformException catch (error) {
-      debugPrint('Samsung Health: ${error.message}');
-      return null;
-    }
-  }
-
-  static Future<DailyDeviceHealth> readHealth(DateTime date) async {
+  static Future<DailyDeviceHealth> readHealth(
+    DateTime date, {
+    bool includeDetails = false,
+  }) async {
     if (!_isAndroid) return const DailyDeviceHealth();
     final start = DateTime(date.year, date.month, date.day);
     final end = DateTime(date.year, date.month, date.day + 1);
@@ -89,19 +99,22 @@ class DeviceServices {
         await _channel.invokeMapMethod<String, Object?>('readHealth', {
           'start': start.millisecondsSinceEpoch,
           'end': end.millisecondsSinceEpoch,
+          'includeDetails': includeDetails,
         }) ??
         {};
-    final sleep = data['sleep'] as Map<Object?, Object?>?;
+    final stages = data['sleepStages'] as Map<Object?, Object?>?;
     return DailyDeviceHealth(
       steps: (data['steps'] as num?)?.toInt(),
-      heartRate: (data['heartRate'] as num?)?.toInt(),
       burnedCalories: (data['burnedCalories'] as num?)?.toInt(),
       readFailed: data['readFailed'] == true,
+      heartRate: (data['heartRate'] as num?)?.toInt(),
       sleepStages: {
-        if (sleep != null)
-          for (final entry in sleep.entries)
-            entry.key as String: (entry.value as num).toInt(),
+        if (stages != null)
+          for (final stage in stages.entries)
+            stage.key as String: (stage.value as num).toInt(),
       },
+      detailsPermissionRequired: data['detailsPermissionRequired'] == true,
+      detailsReadFailed: data['detailsReadFailed'] == true,
     );
   }
 
@@ -115,9 +128,6 @@ class DeviceServices {
       enabled: data['enabled'] as bool,
       hour: data['hour'] as int,
       minute: data['minute'] as int,
-      canRequestSteps: data['canRequestSteps'] as bool,
-      stepsGranted: data['stepsGranted'] as bool,
-      phoneStepsEnabled: data['phoneStepsEnabled'] == true,
     );
   }
 
@@ -130,9 +140,6 @@ class DeviceServices {
     'hour': hour,
     'minute': minute,
   });
-
-  static Future<bool> allowSummarySteps() async =>
-      await _channel.invokeMethod<bool>('allowSummarySteps') ?? false;
 
   static Future<List<ReminderSchedule>> loadReminderSchedule() async {
     final entries = await _channel.invokeListMethod<Map>('reminderSchedule');
@@ -175,17 +182,21 @@ class DeviceServices {
 class DailyDeviceHealth {
   const DailyDeviceHealth({
     this.steps,
-    this.heartRate,
     this.burnedCalories,
     this.readFailed = false,
+    this.heartRate,
     this.sleepStages = const {},
+    this.detailsPermissionRequired = false,
+    this.detailsReadFailed = false,
   });
 
   final int? steps;
-  final int? heartRate;
   final int? burnedCalories;
   final bool readFailed;
+  final int? heartRate;
   final Map<String, int> sleepStages;
+  final bool detailsPermissionRequired;
+  final bool detailsReadFailed;
 }
 
 class ReminderSchedule {
@@ -205,11 +216,4 @@ class ReminderSchedule {
   final Set<int> days;
 }
 
-typedef DailySummarySettings = ({
-  bool enabled,
-  int hour,
-  int minute,
-  bool canRequestSteps,
-  bool stepsGranted,
-  bool phoneStepsEnabled,
-});
+typedef DailySummarySettings = ({bool enabled, int hour, int minute});

@@ -9,4 +9,5 @@ internal object SamsungActivityCalories {
     suspend fun request(activity: Activity): Boolean = false
     suspend fun readSteps(context: Context, start: Long, end: Long): Int? = null
     suspend fun read(context: Context, start: Long, end: Long): Int? = null
+    suspend fun readDetails(context: Context, start: Long, end: Long): Map<String, Any?> = emptyMap()
 }

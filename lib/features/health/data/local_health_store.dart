@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:sqflite/sqflite.dart';
 
@@ -15,10 +16,17 @@ class LocalHealthStore {
 
   static const defaultWaterGoalMl = 2000;
 
-  static Future<LocalHealthStore> open() async {
+  static const defaultDatabaseName = 'anvia_local.db';
+
+  static String accountDatabaseName(String email) =>
+      'anvia_account_${sha256.convert(utf8.encode(email))}.db';
+
+  static Future<LocalHealthStore> open([
+    String databaseName = defaultDatabaseName,
+  ]) async {
     return LocalHealthStore(
       await openDatabase(
-        '${await getDatabasesPath()}/anvia_local.db',
+        '${await getDatabasesPath()}/$databaseName',
         version: 9,
         onUpgrade: (db, from, _) async {
           if (from < 2) {
@@ -94,6 +102,51 @@ class LocalHealthStore {
   static Future<void> _createAppSettings(Database db) => db.execute(
     'CREATE TABLE app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)',
   );
+
+  Future<String?> loadSelectedDiary() async {
+    final rows = await database.query(
+      'app_settings',
+      where: 'name = ?',
+      whereArgs: ['selected_diary'],
+      limit: 1,
+    );
+    return rows.firstOrNull?['value'] as String?;
+  }
+
+  Future<void> selectDiary(String databaseName) async {
+    await database.insert('app_settings', {
+      'name': 'selected_diary',
+      'value': databaseName,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<String?> loadAccountEmail() async {
+    final rows = await database.query(
+      'app_settings',
+      where: 'name = ?',
+      whereArgs: ['account_email'],
+      limit: 1,
+    );
+    return rows.firstOrNull?['value'] as String?;
+  }
+
+  Future<void> bindAccount(String email) => database.transaction((txn) async {
+    final rows = await txn.query(
+      'app_settings',
+      where: 'name = ?',
+      whereArgs: ['account_email'],
+    );
+    if (rows.isNotEmpty && rows.single['value'] != email) {
+      throw StateError('A different account owns this local diary');
+    }
+    if (rows.isEmpty) {
+      await txn.insert('app_settings', {
+        'name': 'account_email',
+        'value': email,
+      });
+    }
+    await txn.update('profile', {'active': 1});
+  });
 
   Future<String?> loadThemeMode() async {
     final rows = await database.query(

@@ -16,11 +16,9 @@ class ProfileSettingsScreen extends StatelessWidget {
     required this.onTemplates,
     required this.themeMode,
     required this.onThemeChanged,
-    required this.activityConnected,
-    required this.activityAvailable,
+    required this.activityEnabled,
+    required this.onActivitySourcesChanged,
     required this.onActivityChanged,
-    required this.healthInstallRequired,
-    required this.onInstallHealth,
     required this.reminders,
     required this.onRemindersChanged,
   });
@@ -29,11 +27,9 @@ class ProfileSettingsScreen extends StatelessWidget {
   final VoidCallback onTemplates;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeChanged;
-  final bool activityConnected;
-  final bool activityAvailable;
+  final bool activityEnabled;
+  final VoidCallback onActivitySourcesChanged;
   final ValueChanged<bool>? onActivityChanged;
-  final bool healthInstallRequired;
-  final VoidCallback onInstallHealth;
   final bool reminders;
   final ValueChanged<bool>? onRemindersChanged;
 
@@ -67,21 +63,31 @@ class ProfileSettingsScreen extends StatelessWidget {
                     onThemeChanged(selection.single),
               ),
             ),
-            if (healthInstallRequired)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Данные активности'),
-                subtitle: const Text('Установить Health Connect'),
-                trailing: const Icon(Icons.open_in_new),
-                onTap: onInstallHealth,
-              )
-            else if (activityAvailable || activityConnected)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Данные активности'),
-                subtitle: const Text('Шаги, расход калорий, пульс и сон'),
-                value: activityConnected,
-                onChanged: onActivityChanged,
+            if (DeviceServices.supportsActivitySources)
+              Row(
+                children: [
+                  Expanded(
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Данные активности'),
+                      subtitle: const Text('Samsung Health и Health Connect'),
+                      onTap: () async {
+                        await showModalBottomSheet<void>(
+                          context: context,
+                          builder: (_) => const _ActivitySourcesSheet(),
+                        );
+                        onActivitySourcesChanged();
+                      },
+                    ),
+                  ),
+                  Semantics(
+                    label: 'Чтение данных активности',
+                    child: Switch(
+                      value: activityEnabled,
+                      onChanged: onActivityChanged,
+                    ),
+                  ),
+                ],
               ),
             Row(
               children: [
@@ -193,6 +199,136 @@ class _RemindersMenu extends StatelessWidget {
           ),
         ),
       ],
+    ),
+  );
+}
+
+class _ActivitySourcesSheet extends StatefulWidget {
+  const _ActivitySourcesSheet();
+
+  @override
+  State<_ActivitySourcesSheet> createState() => _ActivitySourcesSheetState();
+}
+
+class _ActivitySourcesSheetState extends State<_ActivitySourcesSheet> {
+  late var _sources = _load();
+  bool _busy = false;
+
+  Future<
+    ({bool samsungAvailable, bool samsungConnected, Map<String, bool> connect})
+  >
+  _load() async => (
+    samsungAvailable: await DeviceServices.samsungCaloriesAvailable(),
+    samsungConnected: await DeviceServices.samsungActivityConnected(),
+    connect: await DeviceServices.healthConnectStatus(),
+  );
+
+  Future<void> _change(Future<bool> Function() connect) async {
+    setState(() => _busy = true);
+    try {
+      if (await connect()) {
+        await DeviceServices.setActivitySourcesEnabled(true);
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Не удалось подключить источник данных.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _sources = _load();
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: FutureBuilder(
+      future: _sources,
+      builder: (context, snapshot) {
+        final sources = snapshot.data;
+        if (sources == null) {
+          return Padding(
+            padding: const EdgeInsets.all(24),
+            child: snapshot.hasError
+                ? TextButton(
+                    onPressed: () => setState(() => _sources = _load()),
+                    child: const Text('Повторить загрузку'),
+                  )
+                : const Center(
+                    heightFactor: 2,
+                    child: CircularProgressIndicator(),
+                  ),
+          );
+        }
+        final connect = sources.connect;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Источники активности',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              if (sources.samsungAvailable)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Samsung Health'),
+                  subtitle: Text(
+                    sources.samsungConnected
+                        ? 'Подключено · в том числе потраченные калории'
+                        : 'Подключить данные Samsung Health',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _busy
+                      ? null
+                      : () => _change(DeviceServices.connectSamsungCalories),
+                ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Health Connect'),
+                subtitle: Text(switch (connect) {
+                  {'partial': true} => 'Разрешена часть показателей',
+                  {'connected': true} => 'Подключено · шаги, пульс и сон',
+                  {'available': true} =>
+                    'Подключить данные Mi Fitness и других приложений',
+                  {'installRequired': true} =>
+                    'Установить или обновить в Google Play',
+                  _ => 'Недоступно на этом устройстве',
+                }),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _busy
+                    ? null
+                    : connect['available'] == true
+                    ? () => _change(DeviceServices.connectHealthConnect)
+                    : connect['installRequired'] == true
+                    ? () => _change(() async {
+                        await DeviceServices.openHealthConnectStore();
+                        return false;
+                      })
+                    : null,
+              ),
+              if (connect['canRequestBackground'] == true &&
+                  connect['backgroundGranted'] != true)
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () => _change(
+                          DeviceServices.allowHealthConnectBackground,
+                        ),
+                  child: const Text('Разрешить фоновое чтение шагов'),
+                ),
+            ],
+          ),
+        );
+      },
     ),
   );
 }

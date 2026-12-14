@@ -671,26 +671,57 @@ class _BarcodeScannerState extends State<_BarcodeScanner> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Сканирование штрихкода')),
-    body: MobileScanner(
-      controller: controller,
-      errorBuilder: (context, error) => const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'Камера недоступна. Вернитесь назад и введите штрихкод вручную.',
+    body: LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        final window = Rect.fromCenter(
+          center: size.center(Offset.zero),
+          width: (size.width * .82).clamp(0, 420).toDouble(),
+          height: (size.height * .28).clamp(0, 144).toDouble(),
+        );
+        return MobileScanner(
+          controller: controller,
+          scanWindow: window,
+          overlayBuilder: (context, _) => Stack(
+            fit: StackFit.expand,
+            children: [
+              ScanWindowOverlay(
+                controller: controller,
+                scanWindow: window,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              Positioned(
+                top: window.bottom + 16,
+                left: 20,
+                right: 20,
+                child: const Text(
+                  'Поместите штрихкод в рамку',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white),
+                ),
+              ),
+            ],
           ),
-        ),
-      ),
-      onDetect: (capture) {
-        if (detected || !mounted) return;
-        for (final barcode in capture.barcodes) {
-          final code = barcode.rawValue;
-          if (code != null && RegExp(r'^\d{8,14}$').hasMatch(code)) {
-            detected = true;
-            Navigator.pop(context, code);
-            break;
-          }
-        }
+          errorBuilder: (context, error) => const Center(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                'Камера недоступна. Вернитесь назад и введите штрихкод вручную.',
+              ),
+            ),
+          ),
+          onDetect: (capture) {
+            if (detected || !mounted) return;
+            for (final barcode in capture.barcodes) {
+              final code = barcode.rawValue;
+              if (code != null && RegExp(r'^\d{8,14}$').hasMatch(code)) {
+                detected = true;
+                Navigator.pop(context, code);
+                break;
+              }
+            }
+          },
+        );
       },
     ),
   );

@@ -1,17 +1,25 @@
 package com.example.health_app_ui
 
 import android.app.UiModeManager
-import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.net.Uri
+import android.util.Log
 import android.os.Build
 import android.content.pm.PackageManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 class MainActivity : FlutterActivity() {
@@ -23,14 +31,14 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
-    private fun legacyCall(result: MethodChannel.Result, block: suspend () -> Unit) {
+    private fun samsungCall(result: MethodChannel.Result, block: suspend (CoroutineScope) -> Unit) {
         healthScope.launch {
             try {
-                block()
+                block(this)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                result.error("health_connect", error.message, null)
+                result.error("samsung_health", error.message, null)
             }
         }
     }
@@ -40,6 +48,15 @@ class MainActivity : FlutterActivity() {
         if (Reminders.enabled(this)) Reminders.reschedule(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "anvia/device").setMethodCallHandler { call, result ->
             when (call.method) {
+                "loadAccountToken" -> result.success(AccountSessionStorage.load(this))
+                "saveAccountToken" -> {
+                    try {
+                        AccountSessionStorage.save(this, call.argument<String>("token"))
+                        result.success(null)
+                    } catch (error: Exception) {
+                        result.error("account_storage", error.message, null)
+                    }
+                }
                 "setLaunchDarkMode" -> {
                     val dark = call.argument<Boolean>("dark")
                     if (dark != null && Build.VERSION.SDK_INT >= 31) {
@@ -48,67 +65,77 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(null)
                 }
-                "healthStatus" -> when {
-                    Build.VERSION.SDK_INT >= 34 -> result.success(HealthAccess.status(this))
-                    Build.VERSION.SDK_INT >= 28 -> legacyCall(result) {
-                        result.success(LegacyHealthAccess.status(this))
-                    }
-                    else -> result.success(emptyMap<String, Boolean>())
-                }
-                "openHealthConnectStore" -> {
-                    val packageId = LegacyHealthAccess.PROVIDER
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageId"))
-                            .setPackage("com.android.vending"))
-                        result.success(null)
-                    } catch (_: ActivityNotFoundException) {
-                        try {
-                            startActivity(Intent(Intent.ACTION_VIEW,
-                                Uri.parse("https://play.google.com/store/apps/details?id=$packageId")))
-                            result.success(null)
-                        } catch (_: ActivityNotFoundException) {
-                            result.error("unavailable", "No app can open Google Play", null)
-                        }
-                    }
-                }
-                "setHealthEnabled" -> changeHealth(call.argument<Boolean>("enabled") == true, result)
                 "activitySourcesEnabled" -> result.success(ActivitySources.enabled(this))
                 "setActivitySourcesEnabled" -> {
-                    val enabled = call.argument<Boolean>("enabled") == true
-                    ActivitySources.setEnabled(this, enabled)
-                    if (enabled) result.success(null)
-                    else PhoneSteps.change(this, false) { result.success(null) }
+                    ActivitySources.setEnabled(this, call.argument<Boolean>("enabled") == true)
+                    result.success(null)
                 }
-                "samsungActivityConnected" -> legacyCall(result) {
+                "samsungActivityConnected" -> samsungCall(result) {
                     result.success(SamsungActivityCalories.connected(this))
                 }
                 "samsungCaloriesAvailable" -> result.success(SamsungActivityCalories.available(this))
-                "connectSamsungCalories" -> legacyCall(result) {
+                "connectSamsungCalories" -> samsungCall(result) {
                     result.success(SamsungActivityCalories.request(this))
                 }
-                "readSamsungCalories" -> {
-                    val start = call.argument<Number>("start")?.toLong()
-                    val end = call.argument<Number>("end")?.toLong()
-                    if (start == null || end == null || start >= end) {
-                        result.error("invalid_range", "Invalid day", null)
-                    } else {
-                        legacyCall(result) {
-                            result.success(if (ActivitySources.enabled(this)) SamsungActivityCalories.read(this, start, end) else null)
-                        }
+                "healthConnectStatus" -> samsungCall(result) {
+                    result.success(HealthConnectAccess.status(this))
+                }
+                "connectHealthConnect" -> connectHealthConnect(result)
+                "allowHealthConnectBackground" -> connectHealthConnect(result, background = true)
+                "openHealthConnectStore" -> {
+                    val packageId = HealthConnectAccess.PROVIDER
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageId")))
+                        result.success(null)
+                    } catch (_: ActivityNotFoundException) {
+                        result.error("unavailable", "Google Play is unavailable", null)
                     }
                 }
-                "phoneStepsStatus" -> result.success(PhoneSteps.status(this))
-                "setPhoneStepsEnabled" -> changePhoneSteps(call.argument<Boolean>("enabled") == true, result)
                 "readHealth" -> {
                     val start = call.argument<Number>("start")?.toLong()
                     val end = call.argument<Number>("end")?.toLong()
                     if (start == null || end == null || start >= end) {
                         result.error("invalid_range", "Invalid day", null)
                     } else {
-                        readHealth(start, end, result)
+                        samsungCall(result) { scope ->
+                            val includeDetails = call.argument<Boolean>("includeDetails") == true
+                            val fromConnect = scope.async {
+                                if (ActivitySources.enabled(this@MainActivity)) {
+                                    try {
+                                        withTimeoutOrNull(4000) {
+                                            HealthConnectAccess.read(this@MainActivity, start, end, includeDetails)
+                                        }.orEmpty()
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        Log.w("AnviaActivity", "Could not read Health Connect", error)
+                                        emptyMap()
+                                    }
+                                } else emptyMap()
+                            }
+                            val activity = ActivitySources.read(this, start, end)
+                            val details = if (includeDetails &&
+                                ActivitySources.enabled(this) && SamsungActivityCalories.available(this)
+                            ) {
+                                try {
+                                    withContext(Dispatchers.IO) { SamsungActivityCalories.readDetails(this@MainActivity, start, end) }
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Exception) {
+                                    Log.w("AnviaActivity", "Could not read Samsung Health details", error)
+                                    mapOf("detailsReadFailed" to true)
+                                }
+                            } else emptyMap()
+                            val connectedData = fromConnect.await()
+                            result.success(mapOf(
+                                "steps" to (connectedData["steps"] ?: activity.steps),
+                                "burnedCalories" to activity.calories,
+                                "readFailed" to activity.readFailed,
+                            ) + details + connectedData.filterKeys { it == "heartRate" || it == "sleepStages" })
+                        }
                     }
                 }
-                "dailySummarySettings" -> legacyCall(result) { result.success(DailySummary.settings(this)) }
+                "dailySummarySettings" -> result.success(DailySummary.settings(this))
                 "saveDailySummarySettings" -> {
                     val enabled = call.argument<Boolean>("enabled") == true
                     val hour = call.argument<Int>("hour")
@@ -120,7 +147,6 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                 }
-                "allowSummarySteps" -> allowSummarySteps(result)
                 "reminderSchedule" -> result.success(Reminders.schedule(this))
                 "saveReminderSchedule" -> {
                     if (Reminders.saveSchedule(this, call.argument("entries"))) result.success(null)
@@ -133,166 +159,61 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun changePhoneSteps(enabled: Boolean, result: MethodChannel.Result) {
-        if (enabled && PhoneSteps.available(this) && !PhoneSteps.permitted(this)) {
-            askPermissions(arrayOf(android.Manifest.permission.ACTIVITY_RECOGNITION), PHONE_STEPS_REQUEST, result)
-            return
-        }
-        PhoneSteps.change(this, enabled) { error ->
-            if (error == null) result.success(PhoneSteps.status(this))
-            else result.error("phone_steps", error.message, null)
-        }
-    }
-
-    private fun readHealth(start: Long, end: Long, result: MethodChannel.Result) {
-        if (!ActivitySources.enabled(this)) {
-            result.success(emptyMap<String, Any>())
-            return
-        }
-        fun withPhoneSteps(health: Map<String, Any>) {
-            val stepsFromHealthConnect = (health["steps"] as? Number)?.toInt()
-            if ((stepsFromHealthConnect ?: 0) > 0 || !PhoneSteps.enabled(this)) {
-                result.success(health)
-            } else {
-                PhoneSteps.read(this, start, minOf(end, System.currentTimeMillis())) { steps ->
-                    result.success(if (steps == null) health else health + ("steps" to steps))
+    private fun connectHealthConnect(result: MethodChannel.Result, background: Boolean = false) {
+        samsungCall(result) {
+            val status = HealthConnectAccess.status(this)
+            val requested = if (background) setOf(HealthConnectAccess.BACKGROUND) else HealthConnectAccess.permissions
+            if (status["available"] != true ||
+                (background && status["canRequestBackground"] != true)
+            ) {
+                result.success(false)
+                return@samsungCall
+            }
+            if (HealthConnectAccess.grants(this).containsAll(requested)) {
+                if (!background) HealthConnectAccess.setEnabled(this, true)
+                result.success(true)
+                return@samsungCall
+            }
+            if (permissionResult != null) {
+                result.error("permission_pending", "Another permission request is open", null)
+                return@samsungCall
+            }
+            val code = if (background) HEALTH_BACKGROUND_REQUEST else HEALTH_CONNECT_REQUEST
+            permissionResult = result
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    requestPermissions(requested.toTypedArray(), code)
+                } else {
+                    val intent = HealthConnectAccess.permissionContract.createIntent(this, requested)
+                    startActivityForResult(intent, code)
                 }
+            } catch (error: Exception) {
+                permissionResult = null
+                throw error
             }
         }
-        fun withSamsungSteps(health: Map<String, Any>) {
-            legacyCall(result) {
-                val steps = try {
-                    SamsungActivityCalories.readSteps(this, start, end)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    null
-                }
-                if (steps == null) withPhoneSteps(health)
-                else result.success(health + ("steps" to steps))
-            }
-        }
-        if (Build.VERSION.SDK_INT >= 34) {
-            HealthAccess.read(this, start, end, object : MethodChannel.Result {
-                @Suppress("UNCHECKED_CAST")
-                override fun success(result: Any?) = withSamsungSteps(result as? Map<String, Any> ?: emptyMap())
-                override fun error(code: String, message: String?, details: Any?) =
-                    withSamsungSteps(mapOf("readFailed" to true))
-                override fun notImplemented() = withSamsungSteps(emptyMap())
-            })
-        } else if (Build.VERSION.SDK_INT >= 28) {
-            legacyCall(result) {
-                val health = try {
-                    LegacyHealthAccess.read(this, start, end)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    mapOf("readFailed" to true)
-                }
-                withSamsungSteps(health)
-            }
-        } else {
-            result.success(emptyMap<String, Any>())
-        }
     }
 
-    private fun changeHealth(enabled: Boolean, result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < 28) {
-            result.success(emptyMap<String, Boolean>())
-            return
-        }
-        if (Build.VERSION.SDK_INT < 34) {
-            changeLegacyHealth(enabled, result)
-            return
-        }
-        if (!enabled) {
-            HealthAccess.setEnabled(this, false)
-            result.success(HealthAccess.status(this))
-            return
-        }
-        if (!HealthAccess.available(this)) {
-            result.error("unavailable", "Health Connect is unavailable", null)
-            return
-        }
-        val missing = HealthAccess.permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) {
-            HealthAccess.setEnabled(this, true)
-            result.success(HealthAccess.status(this))
-        } else {
-            askPermissions(missing.toTypedArray(), HEALTH_REQUEST, result)
-        }
-    }
-
-    private fun allowSummarySteps(result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT >= 34) {
-            if (HealthAccess.summaryStepsGranted(this)) result.success(true)
-            else if (!HealthAccess.canRequestSummarySteps(this)) result.success(false)
-            else askPermissions(arrayOf(HealthAccess.BACKGROUND), SUMMARY_STEPS_REQUEST, result)
-        } else if (Build.VERSION.SDK_INT >= 28) {
-            legacyCall(result) {
-                val (canRequest, granted) = LegacyHealthAccess.summaryStepPermissions(this)
-                if (granted || !canRequest) result.success(granted)
-                else requestLegacyPermissions(setOf(HealthAccess.BACKGROUND), LEGACY_SUMMARY_REQUEST, result)
-            }
-        } else {
-            result.success(false)
-        }
-    }
-
-    private fun requestLegacyPermissions(
-        requested: Set<String>, code: Int, result: MethodChannel.Result,
-    ) {
-        if (permissionResult != null) {
-            result.error("permission_pending", "Another permission request is open", null)
-            return
-        }
-        val intent = LegacyHealthAccess.permissionContract.createIntent(this, requested)
-        permissionResult = result
-        try {
-            startActivityForResult(intent, code)
-        } catch (error: ActivityNotFoundException) {
-            permissionResult = null
-            throw error
-        }
-    }
-
-    private fun changeLegacyHealth(enabled: Boolean, result: MethodChannel.Result) {
-        legacyCall(result) {
-            if (!enabled) {
-                HealthAccess.setEnabled(this, false)
-            } else {
-                val status = LegacyHealthAccess.status(this)
-                if (status["available"] != true) {
-                    result.success(status)
-                    return@legacyCall
-                }
-                val requested = HealthAccess.permissions.toSet()
-                if (!LegacyHealthAccess.grants(this).containsAll(requested)) {
-                    requestLegacyPermissions(requested, LEGACY_HEALTH_REQUEST, result)
-                    return@legacyCall
-                }
-                HealthAccess.setEnabled(this, true)
-            }
-            result.success(LegacyHealthAccess.status(this))
-        }
-    }
-
-    @Deprecated("Handled for the Android 13 Health Connect provider")
+    @Deprecated("Health Connect permission activity result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (Build.VERSION.SDK_INT < 28 ||
-            (requestCode != LEGACY_HEALTH_REQUEST && requestCode != LEGACY_SUMMARY_REQUEST)
-        ) return
+        if (requestCode == HEALTH_CONNECT_REQUEST || requestCode == HEALTH_BACKGROUND_REQUEST) {
+            completeHealthConnectPermission(requestCode)
+        }
+    }
+
+    private fun completeHealthConnectPermission(requestCode: Int) {
         val pending = permissionResult ?: return
         permissionResult = null
-        legacyCall(pending) {
-            if (requestCode == LEGACY_SUMMARY_REQUEST) {
-                pending.success(LegacyHealthAccess.summaryStepPermissions(this).second)
-                return@legacyCall
+        samsungCall(pending) {
+            val granted = HealthConnectAccess.grants(this)
+            if (requestCode == HEALTH_BACKGROUND_REQUEST) {
+                pending.success(HealthConnectAccess.BACKGROUND in granted)
+            } else {
+                val connected = HealthConnectAccess.permissions.any { it in granted }
+                HealthConnectAccess.setEnabled(this, connected)
+                pending.success(connected)
             }
-            val granted = LegacyHealthAccess.grants(this)
-            HealthAccess.setEnabled(this, granted.any { it in HealthAccess.permissions })
-            pending.success(LegacyHealthAccess.status(this))
         }
     }
 
@@ -318,50 +239,60 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
-        val pending = permissionResult ?: return
-        when (code) {
-            HEALTH_REQUEST -> {
-                permissionResult = null
-                HealthAccess.setEnabled(this, HealthAccess.permissions.any {
-                    checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
-                })
-                pending.success(HealthAccess.status(this))
-            }
-            SUMMARY_STEPS_REQUEST -> {
-                permissionResult = null
-                pending.success(HealthAccess.summaryStepsGranted(this))
-            }
-            PHONE_STEPS_REQUEST -> {
-                permissionResult = null
-                changePhoneSteps(PhoneSteps.permitted(this), pending)
-            }
-            REMINDER_REQUEST -> {
-                permissionResult = null
-                Reminders.setEnabled(this, Reminders.canNotify(this))
-                pending.success(Reminders.enabled(this))
-            }
+        if (code == HEALTH_CONNECT_REQUEST || code == HEALTH_BACKGROUND_REQUEST) {
+            completeHealthConnectPermission(code)
+            return
         }
+        if (code != REMINDER_REQUEST) return
+        val pending = permissionResult ?: return
+        permissionResult = null
+        Reminders.setEnabled(this, Reminders.canNotify(this))
+        pending.success(Reminders.enabled(this))
     }
 
     private companion object {
-        const val HEALTH_REQUEST = 41
         const val REMINDER_REQUEST = 42
-        const val SUMMARY_STEPS_REQUEST = 43
-        const val LEGACY_HEALTH_REQUEST = 44
-        const val LEGACY_SUMMARY_REQUEST = 45
-        const val PHONE_STEPS_REQUEST = 46
+        const val HEALTH_CONNECT_REQUEST = 44
+        const val HEALTH_BACKGROUND_REQUEST = 45
     }
 }
 
 
 internal object ActivitySources {
-    private fun prefs(context: android.content.Context) =
-        context.getSharedPreferences("anvia_device", android.content.Context.MODE_PRIVATE)
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("anvia_device", Context.MODE_PRIVATE)
 
-    fun enabled(context: android.content.Context): Boolean =
+    fun enabled(context: Context): Boolean =
         prefs(context).getBoolean("activity_sources_enabled", true)
 
-    fun setEnabled(context: android.content.Context, enabled: Boolean) {
+    fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("activity_sources_enabled", enabled).apply()
     }
+
+    data class Activity(val steps: Int? = null, val calories: Int? = null, val readFailed: Boolean = false)
+
+    suspend fun read(context: Context, start: Long, end: Long): Activity = coroutineScope {
+        if (!enabled(context) || !SamsungActivityCalories.available(context)) {
+            return@coroutineScope Activity()
+        }
+        val steps = async { readMetric("steps") { SamsungActivityCalories.readSteps(context, start, end) } }
+        val calories = async { readMetric("calories") { SamsungActivityCalories.read(context, start, end) } }
+        val stepsResult = steps.await()
+        val caloriesResult = calories.await()
+        Activity(
+            steps = stepsResult.getOrNull(),
+            calories = caloriesResult.getOrNull(),
+            readFailed = stepsResult.isFailure || caloriesResult.isFailure,
+        )
+    }
+
+    private suspend fun readMetric(name: String, read: suspend () -> Int?): Result<Int?> =
+        try {
+            Result.success(read())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("AnviaActivity", "Could not read Samsung Health $name", error)
+            Result.failure(error)
+        }
 }

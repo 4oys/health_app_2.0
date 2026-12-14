@@ -4,18 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
-import io.flutter.plugin.common.MethodChannel
-import java.time.Instant
 import java.util.Calendar
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal object DailySummary {
@@ -24,23 +19,11 @@ internal object DailySummary {
     private fun prefs(context: Context) =
         context.getSharedPreferences("anvia_device", Context.MODE_PRIVATE)
 
-    suspend fun settings(context: Context): Map<String, Any> {
-        val (canRequest, granted) = when {
-            !ActivitySources.enabled(context) -> false to false
-            Build.VERSION.SDK_INT >= 34 ->
-                HealthAccess.canRequestSummarySteps(context) to HealthAccess.summaryStepsGranted(context)
-            Build.VERSION.SDK_INT >= 28 -> LegacyHealthAccess.summaryStepPermissions(context)
-            else -> false to false
-        }
-        return mapOf(
-            "enabled" to prefs(context).getBoolean("daily_summary_enabled", false),
-            "hour" to prefs(context).getInt("daily_summary_hour", 21),
-            "minute" to prefs(context).getInt("daily_summary_minute", 0),
-            "canRequestSteps" to canRequest,
-            "stepsGranted" to granted,
-            "phoneStepsEnabled" to (ActivitySources.enabled(context) && PhoneSteps.enabled(context)),
-        )
-    }
+    fun settings(context: Context): Map<String, Any> = mapOf(
+        "enabled" to prefs(context).getBoolean("daily_summary_enabled", false),
+        "hour" to prefs(context).getInt("daily_summary_hour", 21),
+        "minute" to prefs(context).getInt("daily_summary_minute", 0),
+    )
 
     fun time(context: Context): Pair<Int, Int>? {
         val preferences = prefs(context)
@@ -64,12 +47,6 @@ internal object DailySummary {
             return
         }
         val now = Calendar.getInstance()
-        val totals = loadTotals(context, now)
-        if (totals == null) {
-            pending.finish()
-            return
-        }
-
         val start = (now.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
@@ -78,129 +55,74 @@ internal object DailySummary {
         }
         // A provider can publish the current count as a record covering the entire day.
         val nextMidnight = (start.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
-        val activityEnabled = ActivitySources.enabled(context)
-        val scope = CoroutineScope(Dispatchers.Main)
-        val activityCalories = scope.async {
-            if (!activityEnabled) return@async 0
+        CoroutineScope(Dispatchers.Main).launch {
             try {
-                SamsungActivityCalories.read(context, start.timeInMillis, nextMidnight.timeInMillis) ?: 0
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Log.w("AnviaDailySummary", "Could not read Samsung activity calories", error)
-                0
-            }
-        }
-
-        val samsungSteps = scope.async {
-            if (!activityEnabled) return@async null
-            try {
-                SamsungActivityCalories.readSteps(context, start.timeInMillis, nextMidnight.timeInMillis)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Log.w("AnviaDailySummary", "Could not read Samsung steps", error)
-                null
-            }
-        }
-
-        val handler = Handler(Looper.getMainLooper())
-        var finished = false
-        fun complete(steps: Int?) {
-            if (finished) return
-            finished = true
-            handler.removeCallbacksAndMessages(null)
-            scope.launch {
-                try {
-                    val calories = activityCalories.await()
-                    if (time(context) != null) {
-                        val target = totals.calorieTarget + calories
-                        val excess = totals.eatenCalories - target
-                        val calorieLine = if (target > 0 && excess > 0) {
-                            "Калории: сверх нормы $excess ккал"
-                        } else {
-                            goalLine("Калории", totals.eatenCalories, target, "ккал")
+                val healthConnectSteps = async {
+                    if (!ActivitySources.enabled(context)) return@async null
+                    try {
+                        withTimeoutOrNull(4000) {
+                            HealthConnectAccess.readSummarySteps(context, java.time.Instant.ofEpochMilli(start.timeInMillis), java.time.Instant.ofEpochMilli(nextMidnight.timeInMillis))
                         }
-                        val stepLine = (samsungSteps.await() ?: steps)?.let { goalLine("Шаги", it, 10_000, "шагов") }
-                        val lines = listOfNotNull(calorieLine, totals.waterLine, stepLine)
-                        Reminders.notify(context, ID, "Итоги дня", lines.joinToString("\n"))
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w("AnviaDailySummary", "Could not read Health Connect steps", error)
+                        null
                     }
-                } finally {
-                    pending.finish()
                 }
-            }
-        }
-
-        if (!activityEnabled) {
-            complete(null)
-            return
-        }
-
-        var sourceResolved = false
-        fun resolveSteps(steps: Int?) {
-            if (sourceResolved) return
-            sourceResolved = true
-            handler.removeCallbacksAndMessages(null)
-            if ((steps != null && steps > 0) || !PhoneSteps.enabled(context)) {
-                complete(steps)
-                return
-            }
-            handler.postDelayed({ complete(steps) }, 4000)
-            try {
-                PhoneSteps.read(context, start.timeInMillis, now.timeInMillis) { localSteps ->
-                    complete(localSteps ?: steps)
+                val activity = ActivitySources.read(context, start.timeInMillis, nextMidnight.timeInMillis)
+                val steps = healthConnectSteps.await() ?: activity.steps
+                if (time(context) == null) return@launch
+                val totals = loadTotals(context, now) ?: return@launch
+                val target = totals.calorieTarget + (activity.calories ?: 0)
+                val excess = totals.eatenCalories - target
+                val calorieLine = if (target > 0 && excess > 0) {
+                    "Калории: сверх нормы $excess ккал"
+                } else {
+                    goalLine("Калории", totals.eatenCalories, target, "ккал")
                 }
-            } catch (_: RuntimeException) {
-                complete(steps)
-            }
-        }
-        if (Build.VERSION.SDK_INT in 28..33) {
-            scope.launch {
-                var steps: Int? = null
-                try {
-                    steps = withTimeoutOrNull(4000) {
-                        LegacyHealthAccess.readSummarySteps(
-                            context, Instant.ofEpochMilli(start.timeInMillis),
-                            Instant.ofEpochMilli(nextMidnight.timeInMillis),
-                        )
-                    }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Log.w("AnviaDailySummary", "Could not read steps in the background", error)
-                } finally {
-                    resolveSteps(steps)
+                val stepLine = steps?.let {
+                    val remaining = (10_000 - steps).coerceAtLeast(0)
+                    if (remaining == 0) "Шаги: $steps из 10 000, цель выполнена"
+                    else "Шаги: $steps из 10 000, осталось $remaining"
                 }
+                val spentLine = activity.calories?.let { "Потрачено: $it ккал" }
+                val lines = listOfNotNull(calorieLine, spentLine, totals.waterLine, stepLine)
+                Reminders.notify(context, ID, "Итоги дня", lines.joinToString("\n"))
+            } finally {
+                pending.finish()
             }
-            return
-        }
-        if (Build.VERSION.SDK_INT < 34 || !HealthAccess.summaryStepsGranted(context)) {
-            resolveSteps(null)
-            return
-        }
-        handler.postDelayed({ resolveSteps(null) }, 4000)
-        try {
-            HealthAccess.read(context, start.timeInMillis, nextMidnight.timeInMillis, object : MethodChannel.Result {
-                override fun success(result: Any?) =
-                    resolveSteps(((result as? Map<*, *>)?.get("steps") as? Number)?.toInt())
-                override fun error(code: String, message: String?, details: Any?) = resolveSteps(null)
-                override fun notImplemented() = resolveSteps(null)
-            }, stepsOnly = true)
-        } catch (_: RuntimeException) {
-            resolveSteps(null)
         }
     }
 
     private data class Totals(val calorieTarget: Int, val eatenCalories: Int, val waterLine: String)
 
+    private fun selectedDiary(context: Context): String? {
+        val deviceDb = context.getDatabasePath("anvia_local.db")
+        if (!deviceDb.isFile) return null
+        val selected = SQLiteDatabase.openDatabase(
+            deviceDb.path, null, SQLiteDatabase.OPEN_READONLY,
+        ).use { db ->
+            if (db.version < 7) null else db.rawQuery(
+                "SELECT value FROM app_settings WHERE name = 'selected_diary'", null,
+            ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        }
+        return when {
+            selected == null || selected == deviceDb.name -> deviceDb.name
+            Regex("anvia_account_[a-f0-9]{64}\\.db").matches(selected) -> selected
+            else -> null
+        }
+    }
+
     private fun loadTotals(context: Context, day: Calendar): Totals? {
-        val dbFile = context.getDatabasePath("anvia_local.db")
-        if (!dbFile.isFile) return null
         val date = "%04d-%02d-%02d".format(
             java.util.Locale.ROOT,
             day.get(Calendar.YEAR), day.get(Calendar.MONTH) + 1, day.get(Calendar.DAY_OF_MONTH),
         )
         return try {
+            val diary = selectedDiary(context) ?: return null
+            val dbFile = context.getDatabasePath(diary)
+            if (!dbFile.isFile) return null
             SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
                 val calorieTarget = if (db.version >= 8) "COALESCE(manual_calories, calories)" else "calories"
                 db.rawQuery(

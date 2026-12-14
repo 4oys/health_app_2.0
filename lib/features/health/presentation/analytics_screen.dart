@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../core/theme.dart';
 import '../domain/calculations.dart';
 import '../domain/models.dart';
+import 'health_report.dart';
+import 'health_summary_screen.dart';
 
 class AnalyticsScreen extends StatefulWidget {
   const AnalyticsScreen({
@@ -13,7 +15,6 @@ class AnalyticsScreen extends StatefulWidget {
     required this.waterForDay,
     required this.waterGoalMl,
     required this.date,
-    required this.sleepStages,
     required this.onRecordWeight,
   });
 
@@ -23,7 +24,6 @@ class AnalyticsScreen extends StatefulWidget {
   final int Function(DateTime) waterForDay;
   final int waterGoalMl;
   final DateTime date;
-  final Map<String, int> sleepStages;
   final Future<bool> Function(WeightRecord) onRecordWeight;
 
   @override
@@ -32,6 +32,50 @@ class AnalyticsScreen extends StatefulWidget {
 
 class _AnalyticsScreenState extends State<AnalyticsScreen> {
   int period = 1;
+
+  bool _exporting = false;
+
+  Future<void> _exportReport() async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final end = DateUtils.dateOnly(widget.date);
+    final range = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(1900),
+      lastDate: today,
+      initialDateRange: DateTimeRange(
+        start: DateUtils.addDaysToDate(end, -6),
+        end: end,
+      ),
+      saveText: 'Сформировать',
+    );
+    if (!mounted || range == null) return;
+    if (range.end.difference(range.start) >= const Duration(days: 31)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Выберите период до 31 дня включительно.'),
+        ),
+      );
+      return;
+    }
+    setState(() => _exporting = true);
+    try {
+      await shareHealthReport(
+        range: range,
+        entries: widget.entries,
+        weights: widget.weights,
+        waterForDay: widget.waterForDay,
+        targets: HealthCalculations.nutritionTargets(widget.user),
+        waterGoalMl: widget.waterGoalMl,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось сформировать PDF-отчёт.')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
 
   Future<void> _recordWeight() async {
     final record = await showDialog<WeightRecord>(
@@ -195,46 +239,27 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           ),
         ),
         const SizedBox(height: 12),
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Фазы сна · ${_dayLabel(widget.date)}',
-                style: theme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              if (widget.sleepStages.isEmpty)
-                const Text('Нет данных о фазах сна')
-              else
-                for (final phase in widget.sleepStages.entries)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Text('${phase.key} · ${phase.value} мин'),
-                  ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
         PrimaryButton(
           text: 'Посмотреть сводку здоровья',
-          onPressed: () => showDialog<void>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: const Text('Сводка здоровья'),
-              content: Text(
-                'ИМТ: ${bmi.toStringAsFixed(1)} · ${HealthCalculations.bmiStatus(bmi)}\n'
-                'Текущий вес: ${widget.user.weightKg.toStringAsFixed(1)} кг\n'
-                'Цель: ${widget.user.targetKg.toStringAsFixed(1)} кг\n'
-                'Дневная цель: ${targets.calories} ккал',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => HealthSummaryScreen(
+                date: widget.date,
+                user: widget.user,
+                weights: widget.weights,
+                entries: widget.entries,
+                waterForDay: widget.waterForDay,
+                waterGoalMl: widget.waterGoalMl,
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Закрыть'),
-                ),
-              ],
             ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _exporting ? null : _exportReport,
+          icon: const Icon(Icons.picture_as_pdf_outlined),
+          label: Text(
+            _exporting ? 'Формируем отчёт…' : 'Поделиться PDF-отчётом',
           ),
         ),
       ],

@@ -7,6 +7,9 @@ import 'core/theme.dart';
 import 'features/dashboard/presentation/dashboard_screen.dart';
 import 'features/diary/presentation/diary_screen.dart';
 import 'features/diary/presentation/meal_template_screen.dart';
+import 'features/health/data/backup_api.dart';
+import 'features/health/data/diary_sync.dart';
+import 'features/health/data/local_backup.dart';
 import 'features/health/data/local_health_store.dart';
 import 'features/health/data/device_services.dart';
 import 'features/health/domain/calculations.dart';
@@ -33,7 +36,11 @@ class _HealthUiAppState extends State<HealthUiApp> {
   int step = -1;
   ThemeMode themeMode = ThemeMode.dark;
   LocalHealthStore? store;
+  LocalHealthStore? _deviceStore;
+  int _profileGeneration = 0;
   bool busy = false;
+  AccountSession? _session;
+  String? _accountEmail;
   final entries = <FoodEntry>[];
   final water = <String, WaterIntake>{};
   int waterGoalMl = LocalHealthStore.defaultWaterGoalMl;
@@ -47,19 +54,37 @@ class _HealthUiAppState extends State<HealthUiApp> {
 
   Future<void> load() async {
     try {
-      final local = store ??= await LocalHealthStore.open();
-      final saved = await local.loadProfile();
-      final savedTheme = await local.loadThemeMode();
+      final device = _deviceStore ??= await LocalHealthStore.open();
+      final selected = await device.loadSelectedDiary();
+      final savedTheme = await device.loadThemeMode();
       final loadedMode = savedTheme == 'light'
           ? ThemeMode.light
           : ThemeMode.dark;
       await DeviceServices.setLaunchDarkMode(loadedMode == ThemeMode.dark);
+      if (selected == '' && BackupApi.endpoint != null) {
+        if (!mounted) return;
+        setState(() {
+          store = null;
+          themeMode = loadedMode;
+          step = 0;
+        });
+        return;
+      }
+      final local = selected == null || selected.isEmpty
+          ? device
+          : await LocalHealthStore.open(selected);
+      final saved = await local.loadProfile();
+      final accountEmail = await local.loadAccountEmail();
+      final token = saved.active && accountEmail != null && _session == null
+          ? await DeviceServices.loadAccountToken()
+          : null;
       final savedEntries = await local.loadEntries();
       final savedWater = await local.loadWater();
       final savedWaterGoal = await local.loadWaterGoal();
       final savedTemplates = await local.loadTemplates();
       if (!mounted) return;
       setState(() {
+        store = local;
         profile = saved.profile ?? const UserProfile();
         themeMode = loadedMode;
         entries
@@ -70,7 +95,14 @@ class _HealthUiAppState extends State<HealthUiApp> {
           ..addAll(savedWater);
         waterGoalMl = savedWaterGoal;
         templates = savedTemplates;
-        step = saved.active ? 4 : 0;
+        _accountEmail = accountEmail;
+        if (token != null && accountEmail != null) {
+          _session = (email: accountEmail, token: token);
+        }
+        step =
+            saved.active && (accountEmail != null || BackupApi.endpoint == null)
+            ? 4
+            : 0;
       });
     } catch (error) {
       debugPrint('Не удалось открыть хранилище ANVIA: $error');
@@ -89,6 +121,98 @@ class _HealthUiAppState extends State<HealthUiApp> {
       if (mounted) setState(() => step = -2);
     } finally {
       busy = false;
+    }
+  }
+
+  Future<void> _reloadRestoredProfile() async {
+    if (!mounted) return;
+    setState(() {
+      _profileGeneration++;
+      step = -1;
+    });
+    await load();
+  }
+
+  Future<void> _authenticate(
+    String name,
+    String email,
+    String password, {
+    required bool register,
+  }) async {
+    final device = _deviceStore!;
+    final normalized = email.trim().toLowerCase();
+    final session = await const BackupApi().authenticate(
+      normalized,
+      password,
+      register: register,
+    );
+    final legacyOwner = await device.loadAccountEmail();
+    final useLegacy =
+        legacyOwner == session.email || (legacyOwner == null && register);
+    final databaseName = useLegacy
+        ? LocalHealthStore.defaultDatabaseName
+        : LocalHealthStore.accountDatabaseName(session.email);
+    final local = useLegacy
+        ? device
+        : await LocalHealthStore.open(databaseName);
+    var saved = await local.loadProfile();
+    if (saved.profile == null && !register) {
+      final snapshot = await const BackupApi().restore(session);
+      if (snapshot != null) {
+        await local.restoreBackup(
+          snapshot,
+          accountEmail: session.email,
+          markSynced: true,
+        );
+        saved = await local.loadProfile();
+      }
+    }
+    await local.bindAccount(session.email);
+    if (!mounted) return;
+    await DeviceServices.saveAccountToken(session.token);
+    await device.selectDiary(databaseName);
+    if (!mounted) return;
+    store = local;
+    _session = session;
+    _accountEmail = session.email;
+    if (saved.profile != null) {
+      await _reloadRestoredProfile();
+    } else {
+      setState(() {
+        registrationProfile = const UserProfile().copyWith(
+          name: name,
+          email: session.email,
+        );
+        step = 3;
+      });
+    }
+  }
+
+  Future<void> _exitAccount() async {
+    if (busy) return;
+    final session = _session;
+    await _deviceStore!.selectDiary('');
+    _session = null;
+    await DeviceServices.saveAccountToken(null);
+    if (mounted) {
+      setState(() {
+        _accountEmail = null;
+        registrationProfile = null;
+        profile = const UserProfile();
+        entries.clear();
+        water.clear();
+        waterGoalMl = LocalHealthStore.defaultWaterGoalMl;
+        templates = const MealTemplates();
+        store = null;
+        step = 0;
+      });
+    }
+    if (session != null) {
+      try {
+        await const BackupApi().signOut(session);
+      } catch (_) {
+        // The local session is closed even when the server is unreachable.
+      }
     }
   }
 
@@ -132,26 +256,32 @@ class _HealthUiAppState extends State<HealthUiApp> {
         onSignIn: () => setState(() => step = 1),
       ),
       1 => AccountScreen(
+        key: const ValueKey('sign-in'),
         isRegistration: false,
         onBack: () => setState(() => step = 0),
         onSwitch: () => setState(() => step = 2),
-        onContinue: (_, _) => openProfile(profile),
+        onContinue: (name, email, password) =>
+            _authenticate(name, email, password, register: false),
       ),
       2 => AccountScreen(
+        key: const ValueKey('sign-up'),
         isRegistration: true,
         onBack: () => setState(() => step = 0),
         onSwitch: () => setState(() => step = 1),
-        onContinue: (name, email) => setState(() {
-          registrationProfile = profile.copyWith(name: name, email: email);
-          step = 3;
-        }),
+        onContinue: (name, email, password) =>
+            _authenticate(name, email, password, register: true),
       ),
       3 => SetupScreen(
         user: registrationProfile ?? profile,
-        onBack: () => setState(() => step = 2),
+        onBack: _exitAccount,
         onContinue: openProfile,
       ),
       _ => AppShell(
+        key: ValueKey(_profileGeneration),
+        accountEmail: _accountEmail,
+        session: _session,
+        onCloudChanged: load,
+        onThemeSaved: _deviceStore!.saveThemeMode,
         user: profile,
         store: store!,
         entries: entries,
@@ -163,7 +293,7 @@ class _HealthUiAppState extends State<HealthUiApp> {
         templates: templates,
         onTemplatesChanged: (value) => setState(() => templates = value),
         onProfileChanged: (value) => setState(() => profile = value),
-        onExit: () => setState(() => step = 0),
+        onExit: _exitAccount,
       ),
     },
   );
@@ -218,17 +348,48 @@ class AccountScreen extends StatefulWidget {
   final bool isRegistration;
   final VoidCallback onBack;
   final VoidCallback onSwitch;
-  final void Function(String name, String email) onContinue;
+  final Future<void> Function(String name, String email, String password)
+  onContinue;
   @override
   State<AccountScreen> createState() => _AccountScreenState();
 }
 
 class _AccountScreenState extends State<AccountScreen> {
   final formKey = GlobalKey<FormState>();
-  final name = TextEditingController(text: 'Александр');
+  final name = TextEditingController();
   final email = TextEditingController();
   final password = TextEditingController();
   bool visible = false;
+
+  bool _submitting = false;
+
+  Future<void> _submit() async {
+    if (_submitting || !formKey.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
+    setState(() => _submitting = true);
+    try {
+      await widget.onContinue(
+        name.text.trim(),
+        email.text.trim(),
+        password.text,
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is BackupException
+                  ? error.message
+                  : 'Не удалось войти. Проверьте подключение к серверу.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
   @override
   void dispose() {
     name.dispose();
@@ -239,7 +400,9 @@ class _AccountScreenState extends State<AccountScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(leading: BackButton(onPressed: widget.onBack)),
+    appBar: AppBar(
+      leading: BackButton(onPressed: _submitting ? null : widget.onBack),
+    ),
     body: SafeArea(
       child: ListView(
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
@@ -276,6 +439,11 @@ class _AccountScreenState extends State<AccountScreen> {
                   ],
                   TextFormField(
                     controller: email,
+                    enabled: !_submitting,
+                    validator: (value) =>
+                        value != null && value.trim().contains('@')
+                        ? null
+                        : 'Введите электронную почту',
                     keyboardType: TextInputType.emailAddress,
                     decoration: const InputDecoration(
                       labelText: 'Электронная почта',
@@ -284,6 +452,10 @@ class _AccountScreenState extends State<AccountScreen> {
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: password,
+                    enabled: !_submitting,
+                    validator: (value) => (value?.length ?? 0) >= 12
+                        ? null
+                        : 'Минимум 12 символов',
                     obscureText: !visible,
                     decoration: InputDecoration(
                       labelText: 'Пароль',
@@ -299,26 +471,20 @@ class _AccountScreenState extends State<AccountScreen> {
                     ),
                   ),
                   const SizedBox(height: 20),
-                  PrimaryButton(
-                    text: widget.isRegistration
-                        ? 'Продолжить к настройке'
-                        : 'Войти',
-                    onPressed: () {
-                      widget.onContinue(
-                        name.text.trim().isEmpty
-                            ? 'Александр'
-                            : name.text.trim(),
-                        email.text.trim(),
-                      );
-                    },
-                  ),
+                  if (_submitting)
+                    const LinearProgressIndicator()
+                  else
+                    PrimaryButton(
+                      text: widget.isRegistration ? 'Создать аккаунт' : 'Войти',
+                      onPressed: _submit,
+                    ),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 12),
           TextButton(
-            onPressed: widget.onSwitch,
+            onPressed: _submitting ? null : widget.onSwitch,
             child: Text(
               widget.isRegistration
                   ? 'Уже есть аккаунт? Войти'
@@ -336,11 +502,13 @@ class SetupScreen extends StatefulWidget {
     super.key,
     required this.user,
     this.editing = false,
+    this.accountEmail,
     required this.onBack,
     required this.onContinue,
   });
   final UserProfile user;
   final bool editing;
+  final String? accountEmail;
   final VoidCallback onBack;
   final ValueChanged<UserProfile> onContinue;
   @override
@@ -359,20 +527,26 @@ String _activityKey(String value) => switch (value) {
 class _SetupScreenState extends State<SetupScreen> {
   final formKey = GlobalKey<FormState>();
   late final name = TextEditingController(text: widget.user.name);
-  late final email = TextEditingController(text: widget.user.email);
-  late final age = TextEditingController(text: widget.user.age.toString());
+  late final email = TextEditingController(
+    text: widget.accountEmail ?? widget.user.email,
+  );
+  late final age = TextEditingController(
+    text: widget.editing ? widget.user.age.toString() : '',
+  );
   late final height = TextEditingController(
-    text: widget.user.heightCm.toStringAsFixed(0),
+    text: widget.editing ? widget.user.heightCm.toStringAsFixed(0) : '',
   );
   late final weight = TextEditingController(
-    text: widget.user.weightKg.toStringAsFixed(1),
+    text: widget.editing ? widget.user.weightKg.toStringAsFixed(1) : '',
   );
   late final target = TextEditingController(
-    text: widget.user.targetKg.toStringAsFixed(1),
+    text: widget.editing ? widget.user.targetKg.toStringAsFixed(1) : '',
   );
-  late Goal goal = widget.user.goal;
-  late String sex = widget.user.sex;
-  late String activityLevel = widget.user.activityLevel;
+  late Goal? goal = widget.editing ? widget.user.goal : null;
+  late String? sex = widget.editing ? widget.user.sex : null;
+  late String? activityLevel = widget.editing
+      ? widget.user.activityLevel
+      : null;
   @override
   void dispose() {
     name.dispose();
@@ -413,7 +587,7 @@ class _SetupScreenState extends State<SetupScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (widget.editing) ...[
+                  if (widget.editing || widget.user.name.isEmpty) ...[
                     TextFormField(
                       controller: name,
                       textCapitalization: TextCapitalization.words,
@@ -422,8 +596,11 @@ class _SetupScreenState extends State<SetupScreen> {
                           (value ?? '').trim().isEmpty ? 'Введите имя' : null,
                     ),
                     const SizedBox(height: 12),
+                  ],
+                  if (widget.editing) ...[
                     TextFormField(
                       controller: email,
+                      readOnly: widget.accountEmail != null,
                       keyboardType: TextInputType.emailAddress,
                       decoration: const InputDecoration(
                         labelText: 'Электронная почта',
@@ -443,7 +620,8 @@ class _SetupScreenState extends State<SetupScreen> {
                           ),
                         )
                         .toList(),
-                    onChanged: (value) => setState(() => sex = value ?? sex),
+                    onChanged: (value) => setState(() => sex = value),
+                    validator: (value) => value == null ? 'Выберите пол' : null,
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
@@ -514,20 +692,20 @@ class _SetupScreenState extends State<SetupScreen> {
                   const SizedBox(height: 8),
                   for (final option in const [
                     (
-                      'Минимальная',
+                      'Минимальный',
                       'Сидячая работа, почти нет прогулок и тренировок.',
                     ),
                     (
-                      'Лёгкая',
+                      'Лёгкий',
                       'Прогулки или лёгкие тренировки 1–2 раза в неделю.',
                     ),
                     (
-                      'Умеренная',
+                      'Умеренный',
                       'Тренировки или активные прогулки 3–4 раза в неделю.',
                     ),
-                    ('Высокая', 'Интенсивные тренировки 5–6 раз в неделю.'),
+                    ('Высокий', 'Интенсивные тренировки 5–6 раз в неделю.'),
                     (
-                      'Очень высокая',
+                      'Очень высокий',
                       'Физическая работа или тяжёлые тренировки каждый день.',
                     ),
                   ])
@@ -541,8 +719,9 @@ class _SetupScreenState extends State<SetupScreen> {
                           child: Row(
                             children: [
                               Icon(
-                                _activityKey(activityLevel) ==
-                                        _activityKey(option.$1)
+                                activityLevel != null &&
+                                        _activityKey(activityLevel!) ==
+                                            _activityKey(option.$1)
                                     ? Icons.radio_button_checked
                                     : Icons.radio_button_unchecked,
                                 color: context.colors.green,
@@ -579,21 +758,34 @@ class _SetupScreenState extends State<SetupScreen> {
                         ? 'Сохранить профиль'
                         : 'Открыть главную',
                     onPressed: () {
-                      if (formKey.currentState!.validate()) {
-                        widget.onContinue(
-                          widget.user.copyWith(
-                            name: name.text.trim(),
-                            email: email.text.trim(),
-                            age: int.parse(age.text),
-                            sex: sex,
-                            heightCm: number(height),
-                            weightKg: number(weight),
-                            targetKg: number(target),
-                            goal: goal,
-                            activityLevel: activityLevel,
+                      if (!formKey.currentState!.validate()) return;
+                      final selectedGoal = goal;
+                      final selectedActivity = activityLevel;
+                      if (selectedGoal == null || selectedActivity == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              selectedGoal == null
+                                  ? 'Выберите цель'
+                                  : 'Выберите уровень активности',
+                            ),
                           ),
                         );
+                        return;
                       }
+                      widget.onContinue(
+                        widget.user.copyWith(
+                          name: name.text.trim(),
+                          email: email.text.trim(),
+                          age: int.parse(age.text),
+                          sex: sex!,
+                          heightCm: number(height),
+                          weightKg: number(weight),
+                          targetKg: number(target),
+                          goal: selectedGoal,
+                          activityLevel: selectedActivity,
+                        ),
+                      );
                     },
                   ),
                 ],
@@ -629,6 +821,10 @@ class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
     required this.onExit,
+    required this.onCloudChanged,
+    required this.onThemeSaved,
+    required this.accountEmail,
+    required this.session,
     required this.user,
     required this.store,
     required this.entries,
@@ -651,7 +847,11 @@ class AppShell extends StatefulWidget {
   final MealTemplates templates;
   final ValueChanged<MealTemplates> onTemplatesChanged;
   final ValueChanged<UserProfile> onProfileChanged;
-  final VoidCallback onExit;
+  final Future<void> Function() onExit;
+  final Future<void> Function(String) onThemeSaved;
+  final Future<void> Function() onCloudChanged;
+  final String? accountEmail;
+  final AccountSession? session;
   final UserProfile user;
   @override
   State<AppShell> createState() => _AppShellState();
@@ -664,13 +864,14 @@ class _AppShellState extends State<AppShell> {
   DateTime _today = DateUtils.dateOnly(DateTime.now());
   DateTime? _selectedDate;
   Timer? _midnightTimer;
+  Timer? _syncTimer;
+  Timer? _syncDebounce;
+  bool _syncQueued = false;
+  String? _syncNotice;
   late final AppLifecycleListener _lifecycle;
   List<WeightRecord> _weights = [];
-  Map<String, bool> _healthStatus = {};
   bool _activityEnabled = false;
   bool _activityConnected = false;
-  bool _samsungCaloriesAvailable = false;
-  int? _samsungCalories;
   DailyDeviceHealth _deviceHealth = const DailyDeviceHealth();
   bool _reminders = false;
   bool _changingDeviceSettings = false;
@@ -682,6 +883,11 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onResume: _resume);
+    _syncTimer = Timer.periodic(
+      const Duration(seconds: 45),
+      (_) => _scheduleSync(),
+    );
+    _scheduleSync();
     _refreshToday();
     unawaited(_loadWeights());
     unawaited(_refreshDeviceData());
@@ -692,6 +898,8 @@ class _AppShellState extends State<AppShell> {
   void dispose() {
     _pages.dispose();
     _midnightTimer?.cancel();
+    _syncTimer?.cancel();
+    _syncDebounce?.cancel();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -705,7 +913,6 @@ class _AppShellState extends State<AppShell> {
         if (DateUtils.isSameDay(_selectedDate, today)) _selectedDate = null;
         if (_selectedDate == null) {
           _deviceHealth = const DailyDeviceHealth();
-          _samsungCalories = null;
         }
       });
       unawaited(_refreshDeviceData());
@@ -719,12 +926,12 @@ class _AppShellState extends State<AppShell> {
     setState(() {
       _selectedDate = DateUtils.isSameDay(value, _today) ? null : value;
       _deviceHealth = const DailyDeviceHealth();
-      _samsungCalories = null;
     });
     unawaited(_refreshDeviceData());
   }
 
   void _resume() {
+    _scheduleSync();
     _refreshToday();
     if (!_changingDeviceSettings) {
       unawaited(_refreshDeviceData());
@@ -741,72 +948,38 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  Future<void> _refreshDeviceData({bool? enable}) async {
+  Future<void> _refreshDeviceData() async {
     final request = ++_healthRequest;
     final day = date;
     try {
-      final status = await DeviceServices.healthStatus(enable: enable);
-      if (!mounted || request != _healthRequest) return;
-      final activityEnabled = await DeviceServices.activitySourcesEnabled();
-      final phoneSteps = await DeviceServices.phoneStepsStatus();
+      final enabled = await DeviceServices.activitySourcesEnabled();
       final samsungAvailable = await DeviceServices.samsungCaloriesAvailable();
-      final samsungConnected =
-          activityEnabled &&
-          samsungAvailable &&
-          await DeviceServices.samsungActivityConnected();
-      final samsungRead = activityEnabled && samsungAvailable
-          ? DeviceServices.readSamsungCalories(day)
-          : Future<int?>.value();
-      final data =
-          activityEnabled &&
-              (status['connected'] == true ||
-                  phoneSteps['enabled'] == true ||
-                  samsungAvailable)
+      final healthConnect = await DeviceServices.healthConnectStatus();
+      final available = samsungAvailable || healthConnect['available'] == true;
+      final connected =
+          enabled &&
+          (healthConnect['connected'] == true ||
+              (samsungAvailable &&
+                  await DeviceServices.samsungActivityConnected()));
+      final data = enabled && available
           ? await DeviceServices.readHealth(day)
           : const DailyDeviceHealth();
-      final samsungCalories = await samsungRead;
       if (!mounted || request != _healthRequest) return;
       setState(() {
-        _healthStatus = status;
-        _activityEnabled = activityEnabled;
-        _activityConnected =
-            activityEnabled &&
-            (samsungConnected ||
-                status['connected'] == true ||
-                phoneSteps['enabled'] == true);
-        _samsungCaloriesAvailable = samsungAvailable;
-        _samsungCalories = samsungCalories;
+        _activityEnabled = enabled;
+        _activityConnected = connected;
         _deviceHealth = data;
       });
-      if (enable == true && status['connected'] != true) {
-        _deviceMessage('Разрешите доступ к показателям в Health Connect.');
-      }
     } catch (error) {
       if (!mounted || request != _healthRequest) return;
       setState(() => _deviceHealth = const DailyDeviceHealth(readFailed: true));
-      if (enable != null) {
-        _deviceMessage('Не удалось настроить Health Connect.');
-      }
-      debugPrint('Health Connect: $error');
+      debugPrint('Samsung Health: $error');
     }
   }
 
   Future<void> _changeActivitySources(bool enabled) async {
     await DeviceServices.setActivitySourcesEnabled(enabled);
-    if (enabled && _samsungCaloriesAvailable) {
-      try {
-        await DeviceServices.connectSamsungCalories();
-      } catch (error) {
-        debugPrint('Samsung Health: $error');
-      }
-    }
-    if (!mounted) return;
-    await _refreshDeviceData(
-      enable: enabled && _healthStatus['available'] == true ? true : null,
-    );
-    if (mounted && enabled && !_activityConnected) {
-      _deviceMessage('Разрешите ANVIA доступ к данным активности.');
-    }
+    await _refreshDeviceData();
   }
 
   Future<void> _loadReminders({bool? enable}) async {
@@ -857,12 +1030,55 @@ class _AppShellState extends State<AppShell> {
   Future<void> pendingWrite = Future<void>.value();
   bool exiting = false;
 
+  void _scheduleSync() {
+    if (widget.session == null || BackupApi.endpoint == null || exiting) {
+      return;
+    }
+    _syncDebounce?.cancel();
+    _syncDebounce = Timer(const Duration(seconds: 2), () {
+      if (_syncQueued || !mounted || exiting) return;
+      final session = widget.session;
+      if (session == null) return;
+      _syncQueued = true;
+      pendingWrite = pendingWrite.then((_) async {
+        try {
+          if (!mounted || exiting) return;
+          final changed = await DiarySync(widget.store).sync(session);
+          if (!mounted) return;
+          if (changed) {
+            await widget.onCloudChanged();
+            await _loadWeights();
+          }
+          _syncNotice = null;
+        } catch (error) {
+          if (mounted && error is BackupException) {
+            final message = switch (error.status) {
+              401 => 'Для синхронизации войдите в аккаунт снова.',
+              409 => error.message,
+              _ => null,
+            };
+            if (message != null && _syncNotice != message) {
+              _syncNotice = message;
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(message)));
+            }
+          }
+        } finally {
+          _syncQueued = false;
+        }
+      });
+    });
+  }
+
   Future<bool> write(Future<void> Function() action) {
     if (exiting) return Future.value(false);
     final operation = pendingWrite.then((_) async {
       try {
         await action();
-        if (mounted) setState(() {});
+        if (mounted) {
+          setState(() {});
+          _scheduleSync();
+        }
         return true;
       } catch (error) {
         debugPrint('Не удалось сохранить изменения: $error');
@@ -898,6 +1114,7 @@ class _AppShellState extends State<AppShell> {
         builder: (context) => SetupScreen(
           user: user,
           editing: true,
+          accountEmail: widget.accountEmail,
           onBack: () => Navigator.pop(context),
           onContinue: (value) => Navigator.pop(context, value),
         ),
@@ -944,7 +1161,7 @@ class _AppShellState extends State<AppShell> {
     try {
       await pendingWrite;
       await widget.store.signOut();
-      if (mounted) widget.onExit();
+      if (mounted) await widget.onExit();
     } catch (error) {
       exiting = false;
       if (mounted) {
@@ -1048,11 +1265,8 @@ class _AppShellState extends State<AppShell> {
                       .where((entry) => DateUtils.isSameDay(entry.date, date))
                       .toList(),
                   activity: _deviceHealth,
-                  samsungActiveCalories: _samsungCalories,
-                  healthConnected:
-                      _activityEnabled && _healthStatus['connected'] == true,
-                  healthSyncEnabled:
-                      _activityEnabled && _healthStatus['enabled'] == true,
+                  healthConnected: _activityConnected,
+                  healthSyncEnabled: _activityEnabled,
                   date: date,
                   waterMl: _waterForDay(date),
                   lastWaterAdditionMl:
@@ -1116,7 +1330,6 @@ class _AppShellState extends State<AppShell> {
                   waterForDay: _waterForDay,
                   waterGoalMl: widget.waterGoalMl,
                   date: date,
-                  sleepStages: _deviceHealth.sleepStages,
                   onRecordWeight: _recordWeight,
                 ),
               ),
@@ -1134,27 +1347,16 @@ class _AppShellState extends State<AppShell> {
             onTemplates: editTemplates,
             themeMode: widget.themeMode,
             onThemeChanged: (value) => write(() async {
-              await widget.store.saveThemeMode(value.name);
+              await widget.onThemeSaved(value.name);
               await DeviceServices.setLaunchDarkMode(value == ThemeMode.dark);
               if (mounted) widget.onThemeChanged(value);
             }),
-            activityConnected: _activityConnected,
-            activityAvailable:
-                _samsungCaloriesAvailable || _healthStatus['available'] == true,
+            activityEnabled: _activityEnabled,
+            onActivitySourcesChanged: _refreshDeviceData,
             onActivityChanged: _changingDeviceSettings
                 ? null
                 : (value) =>
                       _changeDeviceSetting(() => _changeActivitySources(value)),
-            healthInstallRequired:
-                _healthStatus['installRequired'] == true &&
-                !_samsungCaloriesAvailable,
-            onInstallHealth: () async {
-              try {
-                await DeviceServices.openHealthConnectStore();
-              } catch (_) {
-                if (mounted) _deviceMessage('Не удалось открыть Google Play.');
-              }
-            },
             reminders: _reminders,
             onRemindersChanged: _changingDeviceSettings
                 ? null
