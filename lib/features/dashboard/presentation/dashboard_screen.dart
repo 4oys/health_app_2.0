@@ -18,6 +18,7 @@ class DashboardScreen extends StatelessWidget {
     required this.waterMl,
     required this.lastWaterAdditionMl,
     required this.waterGoalMl,
+    required this.stepGoal,
     required this.onWaterGoalChanged,
     required this.onAddWater,
     required this.onUndoWater,
@@ -33,6 +34,7 @@ class DashboardScreen extends StatelessWidget {
   final int waterMl;
   final int? lastWaterAdditionMl;
   final int waterGoalMl;
+  final int stepGoal;
   final ValueChanged<int> onWaterGoalChanged;
   final ValueChanged<int> onAddWater;
   final VoidCallback onUndoWater;
@@ -215,10 +217,11 @@ class DashboardScreen extends StatelessWidget {
             value: activity.steps == null
                 ? 'Нет данных'
                 : '${activity.steps} шагов',
-            detail: 'Цель: 10 000 шагов',
+            detail:
+                'Цель: ${MaterialLocalizations.of(context).formatDecimal(stepGoal)} шагов',
             progress: activity.steps == null
                 ? null
-                : HealthCalculations.progress(activity.steps!, 10000),
+                : HealthCalculations.progress(activity.steps!, stepGoal),
           ),
         ),
         const SizedBox(height: 10),

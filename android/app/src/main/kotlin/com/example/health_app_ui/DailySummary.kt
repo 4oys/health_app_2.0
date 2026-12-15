@@ -15,6 +15,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal object DailySummary {
     const val ID = 9
+    private const val DEFAULT_STEP_GOAL = 10_000
+    private const val MAX_STEP_GOAL = 100_000
 
     private fun prefs(context: Context) =
         context.getSharedPreferences("anvia_device", Context.MODE_PRIVATE)
@@ -82,9 +84,9 @@ internal object DailySummary {
                     goalLine("Калории", totals.eatenCalories, target, "ккал")
                 }
                 val stepLine = steps?.let {
-                    val remaining = (10_000 - steps).coerceAtLeast(0)
-                    if (remaining == 0) "Шаги: $steps из 10 000, цель выполнена"
-                    else "Шаги: $steps из 10 000, осталось $remaining"
+                    val remaining = (totals.stepGoal - it).coerceAtLeast(0)
+                    if (remaining == 0) "Шаги: $it из ${totals.stepGoal}, цель выполнена"
+                    else "Шаги: $it из ${totals.stepGoal}, осталось $remaining"
                 }
                 val spentLine = activity.calories?.let { "Потрачено: $it ккал" }
                 val lines = listOfNotNull(calorieLine, spentLine, totals.waterLine, stepLine)
@@ -95,7 +97,12 @@ internal object DailySummary {
         }
     }
 
-    private data class Totals(val calorieTarget: Int, val eatenCalories: Int, val waterLine: String)
+    private data class Totals(
+        val calorieTarget: Int,
+        val eatenCalories: Int,
+        val waterLine: String,
+        val stepGoal: Int,
+    )
 
     private fun selectedDiary(context: Context): String? {
         val deviceDb = context.getDatabasePath("anvia_local.db")
@@ -125,12 +132,15 @@ internal object DailySummary {
             if (!dbFile.isFile) return null
             SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
                 val calorieTarget = if (db.version >= 8) "COALESCE(manual_calories, calories)" else "calories"
+                val stepGoal = if (db.version >= 7)
+                    "(SELECT value FROM app_settings WHERE name = 'step_goal')" else "NULL"
                 db.rawQuery(
                     """
                     SELECT $calorieTarget,
                       COALESCE((SELECT ROUND(SUM(kcal * grams / 100.0)) FROM food_entries WHERE day = ?), 0),
                       COALESCE((SELECT goal_ml FROM water_settings WHERE id = 1), 2000),
-                      COALESCE((SELECT volume FROM water WHERE day = ?), 0)
+                      COALESCE((SELECT volume FROM water WHERE day = ?), 0),
+                      $stepGoal
                     FROM profile WHERE id = 1 AND active = 1
                     """.trimIndent(),
                     arrayOf(date, date),
@@ -139,6 +149,8 @@ internal object DailySummary {
                         calorieTarget = cursor.getInt(0),
                         eatenCalories = cursor.getInt(1),
                         waterLine = goalLine("Вода", cursor.getInt(3), cursor.getInt(2), "мл"),
+                        stepGoal = cursor.getString(4)?.toIntOrNull()
+                            ?.takeIf { it in 1..MAX_STEP_GOAL } ?: DEFAULT_STEP_GOAL,
                     )
                 }
             }

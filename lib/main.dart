@@ -44,6 +44,7 @@ class _HealthUiAppState extends State<HealthUiApp> {
   final entries = <FoodEntry>[];
   final water = <String, WaterIntake>{};
   int waterGoalMl = LocalHealthStore.defaultWaterGoalMl;
+  int stepGoal = LocalHealthStore.defaultStepGoal;
   MealTemplates templates = const MealTemplates();
 
   @override
@@ -81,6 +82,7 @@ class _HealthUiAppState extends State<HealthUiApp> {
       final savedEntries = await local.loadEntries();
       final savedWater = await local.loadWater();
       final savedWaterGoal = await local.loadWaterGoal();
+      final savedStepGoal = await local.loadStepGoal();
       final savedTemplates = await local.loadTemplates();
       if (!mounted) return;
       setState(() {
@@ -94,6 +96,7 @@ class _HealthUiAppState extends State<HealthUiApp> {
           ..clear()
           ..addAll(savedWater);
         waterGoalMl = savedWaterGoal;
+        stepGoal = savedStepGoal;
         templates = savedTemplates;
         _accountEmail = accountEmail;
         if (token != null && accountEmail != null) {
@@ -202,6 +205,7 @@ class _HealthUiAppState extends State<HealthUiApp> {
         entries.clear();
         water.clear();
         waterGoalMl = LocalHealthStore.defaultWaterGoalMl;
+        stepGoal = LocalHealthStore.defaultStepGoal;
         templates = const MealTemplates();
         store = null;
         step = 0;
@@ -287,6 +291,8 @@ class _HealthUiAppState extends State<HealthUiApp> {
         entries: entries,
         water: water,
         waterGoalMl: waterGoalMl,
+        stepGoal: stepGoal,
+        onStepGoalChanged: (value) => setState(() => stepGoal = value),
         themeMode: themeMode,
         onThemeChanged: (value) => setState(() => themeMode = value),
         onWaterGoalChanged: (value) => setState(() => waterGoalMl = value),
@@ -830,6 +836,8 @@ class AppShell extends StatefulWidget {
     required this.entries,
     required this.water,
     required this.waterGoalMl,
+    required this.stepGoal,
+    required this.onStepGoalChanged,
     required this.onWaterGoalChanged,
     required this.themeMode,
     required this.onThemeChanged,
@@ -841,6 +849,8 @@ class AppShell extends StatefulWidget {
   final List<FoodEntry> entries;
   final Map<String, WaterIntake> water;
   final int waterGoalMl;
+  final int stepGoal;
+  final ValueChanged<int> onStepGoalChanged;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeChanged;
   final ValueChanged<int> onWaterGoalChanged;
@@ -1272,6 +1282,7 @@ class _AppShellState extends State<AppShell> {
                   lastWaterAdditionMl:
                       widget.water[LocalHealthStore.dayKey(date)]?.lastAddedMl,
                   waterGoalMl: widget.waterGoalMl,
+                  stepGoal: widget.stepGoal,
                   onWaterGoalChanged: (goalMl) => write(() async {
                     await widget.store.saveWaterGoal(goalMl);
                     if (mounted) widget.onWaterGoalChanged(goalMl);
@@ -1344,6 +1355,11 @@ class _AppShellState extends State<AppShell> {
           ),
           ProfileSettingsScreen(
             onExit: signOut,
+            stepGoal: widget.stepGoal,
+            onStepGoalChanged: (goal) => write(() async {
+              await widget.store.saveStepGoal(goal);
+              if (mounted) widget.onStepGoalChanged(goal);
+            }),
             onTemplates: editTemplates,
             themeMode: widget.themeMode,
             onThemeChanged: (value) => write(() async {

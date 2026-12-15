@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme.dart';
 import '../../health/data/device_services.dart';
+import '../../health/data/local_health_store.dart';
 import '../../help/presentation/help_screen.dart';
 import 'daily_summary_screen.dart';
 import 'reminder_settings_screen.dart';
@@ -13,6 +14,8 @@ class ProfileSettingsScreen extends StatelessWidget {
   const ProfileSettingsScreen({
     super.key,
     required this.onExit,
+    required this.stepGoal,
+    required this.onStepGoalChanged,
     required this.onTemplates,
     required this.themeMode,
     required this.onThemeChanged,
@@ -24,6 +27,8 @@ class ProfileSettingsScreen extends StatelessWidget {
   });
 
   final VoidCallback onExit;
+  final int stepGoal;
+  final ValueChanged<int> onStepGoalChanged;
   final VoidCallback onTemplates;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeChanged;
@@ -32,6 +37,51 @@ class ProfileSettingsScreen extends StatelessWidget {
   final ValueChanged<bool>? onActivityChanged;
   final bool reminders;
   final ValueChanged<bool>? onRemindersChanged;
+
+  Future<void> _editStepGoal(BuildContext context) async {
+    final form = GlobalKey<FormState>();
+    var value = '$stepGoal';
+    final goal = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Цель по шагам'),
+        content: Form(
+          key: form,
+          child: TextFormField(
+            initialValue: value,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(labelText: 'Шагов в день'),
+            onChanged: (text) => value = text,
+            validator: (text) {
+              final number = int.tryParse(text?.trim() ?? '');
+              return number != null &&
+                      number >= 1 &&
+                      number <= LocalHealthStore.maxStepGoal
+                  ? null
+                  : 'Введите целое число от 1 до 100 000';
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) {
+                Navigator.pop(context, int.parse(value.trim()));
+              }
+            },
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+    if (context.mounted && goal != null && goal != stepGoal) {
+      onStepGoalChanged(goal);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => ListView(
@@ -125,6 +175,17 @@ class ProfileSettingsScreen extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
         child: Column(
           children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              onTap: () => _editStepGoal(context),
+              leading: const Icon(Icons.directions_walk_outlined),
+              title: const Text('Цель по шагам'),
+              subtitle: Text(
+                '${MaterialLocalizations.of(context).formatDecimal(stepGoal)} шагов в день',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+            ),
+            const Divider(height: 1),
             ListTile(
               contentPadding: EdgeInsets.zero,
               onTap: onTemplates,

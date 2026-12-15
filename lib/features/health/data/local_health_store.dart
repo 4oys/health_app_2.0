@@ -15,6 +15,8 @@ class LocalHealthStore {
   final Database database;
 
   static const defaultWaterGoalMl = 2000;
+  static const defaultStepGoal = 10000;
+  static const maxStepGoal = 100000;
 
   static const defaultDatabaseName = 'anvia_local.db';
 
@@ -162,6 +164,28 @@ class LocalHealthStore {
     await database.insert('app_settings', {
       'name': 'theme_mode',
       'value': value,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<int> loadStepGoal() async {
+    final rows = await database.query(
+      'app_settings',
+      columns: ['value'],
+      where: 'name = ?',
+      whereArgs: ['step_goal'],
+      limit: 1,
+    );
+    final goal = int.tryParse(rows.firstOrNull?['value'] as String? ?? '');
+    return goal != null && goal >= 1 && goal <= maxStepGoal
+        ? goal
+        : defaultStepGoal;
+  }
+
+  Future<void> saveStepGoal(int value) async {
+    RangeError.checkValueInInterval(value, 1, maxStepGoal);
+    await database.insert('app_settings', {
+      'name': 'step_goal',
+      'value': value.toString(),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
