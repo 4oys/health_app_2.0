@@ -111,8 +111,8 @@ class Api(BaseHTTPRequestHandler):
             digest = password_hash(password.encode(), salt)
             with db:
                 row = db.execute(
-                    "INSERT OR IGNORE INTO accounts(email, salt, hash) VALUES (?, ?, ?)",
-                    (email, salt, digest),
+                    "INSERT OR IGNORE INTO accounts(email, salt, hash, created_at) VALUES (?, ?, ?, ?)",
+                    (email, salt, digest, int(time.time())),
                 )
             if row.rowcount == 0:
                 raise RequestError(409, "account_exists")
@@ -129,6 +129,7 @@ class Api(BaseHTTPRequestHandler):
                     "INSERT INTO sessions(token, account, expires) VALUES (?, ?, ?)",
                     (hashlib.sha256(token.encode()).digest(), account, now + SESSION_SECONDS),
                 )
+                db.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (now, account))
             return 201, {"email": email, "token": token}
 
         if self.path == "/v1/sessions/current" and self.command == "DELETE":
@@ -162,13 +163,14 @@ class Api(BaseHTTPRequestHandler):
         )
         with db:
             db.execute("BEGIN IMMEDIATE")
+            self.session(db)
             row = db.execute("SELECT body FROM backups WHERE account = ?", (account,)).fetchone()
             if expected != (revision(row[0]) if row else None):
                 raise RequestError(409, "backup_changed")
             db.execute("""
-                INSERT INTO backups(account, body) VALUES (?, ?)
-                ON CONFLICT(account) DO UPDATE SET body = excluded.body
-            """, (account, payload))
+                INSERT INTO backups(account, body, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(account) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at
+            """, (account, payload, int(time.time())))
         return 200, {"revision": revision(payload)}
 
     def handle_api(self):
@@ -213,6 +215,16 @@ def main():
                 account INTEGER PRIMARY KEY REFERENCES accounts(id), body TEXT NOT NULL
             );
         """)
+        db.execute("BEGIN IMMEDIATE")
+        for table, columns in (
+            ("accounts", ("created_at", "last_login_at")),
+            ("backups", ("updated_at",)),
+        ):
+            existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            for column in columns:
+                if column not in existing:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER")
+        db.execute("CREATE INDEX IF NOT EXISTS sessions_account_expires ON sessions(account, expires)")
     with ThreadingHTTPServer((args.host, args.port), Api) as server:
         server.database = args.database
         if args.cert:
@@ -224,6 +236,7 @@ def main():
             return
         with ThreadingHTTPServer(("127.0.0.1", args.admin_port), Admin) as admin:
             admin.database = args.database
+            admin.csrf_token = secrets.token_urlsafe(32)
             thread = threading.Thread(target=admin.serve_forever, daemon=True)
             thread.start()
             try:
