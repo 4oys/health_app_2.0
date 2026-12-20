@@ -1,0 +1,47 @@
+@startuml
+left to right direction
+actor "Пользователь" as User
+actor "Администратор" as Admin
+actor "Open Food Facts" as Catalog
+actor "Службы Android" as Android
+rectangle "ANVIA" {
+  usecase "Зарегистрироваться" as Register
+  usecase "Войти или выйти из аккаунта" as Login
+  usecase "Просмотреть и изменить профиль" as Profile
+  usecase "Вести дневник питания" as Diary
+  usecase "Найти продукт по названию" as Search
+  usecase "Найти продукт по штрихкоду" as Barcode
+  usecase "Создать продукт вручную" as Manual
+  usecase "Учитывать воду и вес" as Metrics
+  usecase "Просмотреть ИМТ и цели КБЖУ" as Goals
+  usecase "Просмотреть аналитику" as Analytics
+  usecase "Выгрузить PDF" as Pdf
+  usecase "Получить данные активности" as Health
+  usecase "Настроить уведомления" as Reminders
+  usecase "Синхронизировать дневник" as Sync
+  usecase "Открыть справку" as Help
+  usecase "Просмотреть аккаунты" as Accounts
+  usecase "Завершить сеансы аккаунта" as Revoke
+}
+User -- Register
+User -- Login
+User -- Profile
+User -- Diary
+User -- Metrics
+User -- Goals
+User -- Analytics
+User -- Health
+User -- Reminders
+User -- Sync
+User -- Help
+Search ..> Diary : <<extend>>
+Barcode ..> Diary : <<extend>>
+Manual ..> Diary : <<extend>>
+Pdf ..> Analytics : <<extend>>
+Catalog -- Search
+Catalog -- Barcode
+Android -- Health
+Android -- Reminders
+Admin -- Accounts
+Admin -- Revoke
+@enduml
