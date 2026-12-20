@@ -132,58 +132,21 @@ class _HealthSummaryScreenState extends State<HealthSummaryScreen> {
             builder: (context, snapshot) {
               final ready = snapshot.connectionState == ConnectionState.done;
               final data = ready ? snapshot.data : null;
-              final stages = data?.sleepStages ?? const <String, int>{};
-              const labels = {
-                'LIGHT': 'Лёгкий сон',
-                'DEEP': 'Глубокий сон',
-                'REM': 'Быстрый сон',
-                'AWAKE': 'Бодрствование',
-              };
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              return _SummaryCard(
+                icon: Icons.directions_walk_outlined,
+                title: 'Активность',
                 children: [
-                  _SummaryCard(
-                    icon: Icons.directions_walk_outlined,
-                    title: 'Активность',
-                    children: [
-                      if (!ready) const LinearProgressIndicator(),
-                      if (snapshot.hasError || data?.readFailed == true)
-                        const Text(
-                          'Не удалось загрузить часть данных активности.',
-                        ),
-                      _Metric('Шаги', _withUnit(data?.steps, 'шагов')),
-                      _Metric(
-                        'Потрачено',
-                        _withUnit(data?.burnedCalories, 'ккал'),
-                      ),
-                      _Metric('Пульс', _withUnit(data?.heartRate, 'уд/мин')),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  _SummaryCard(
-                    icon: Icons.bedtime_outlined,
-                    title: 'Фазы сна',
-                    children: [
-                      if (!ready)
-                        const Text('Загрузка…')
-                      else if (snapshot.hasError ||
-                          data?.detailsReadFailed == true)
-                        const Text(
-                          'Не удалось загрузить данные Samsung Health.',
-                        )
-                      else if (stages.isEmpty)
-                        const Text('Нет данных за день')
-                      else
-                        for (final stage in labels.entries)
-                          if (stages.containsKey(stage.key))
-                            _Metric(stage.value, '${stages[stage.key]} мин'),
-                      if (data?.detailsPermissionRequired == true)
-                        TextButton(
-                          onPressed: _requestingAccess ? null : _allowDetails,
-                          child: const Text('Разрешить доступ к пульсу и сну'),
-                        ),
-                    ],
-                  ),
+                  if (!ready) const LinearProgressIndicator(),
+                  if (snapshot.hasError || data?.readFailed == true)
+                    const Text('Не удалось загрузить часть данных активности.'),
+                  _Metric('Шаги', _withUnit(data?.steps, 'шагов')),
+                  _Metric('Потрачено', _withUnit(data?.burnedCalories, 'ккал')),
+                  _Metric('Пульс', _withUnit(data?.heartRate, 'уд/мин')),
+                  if (data?.detailsPermissionRequired == true)
+                    TextButton(
+                      onPressed: _requestingAccess ? null : _allowDetails,
+                      child: const Text('Разрешить доступ к данным здоровья'),
+                    ),
                 ],
               );
             },
