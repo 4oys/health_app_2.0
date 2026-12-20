@@ -13,17 +13,17 @@ class NutrientBadges extends StatelessWidget {
     required this.protein,
     required this.fat,
     required this.carbs,
+    this.singleLine = false,
   });
 
   final double protein;
   final double fat;
   final double carbs;
+  final bool singleLine;
 
   @override
-  Widget build(BuildContext context) => Wrap(
-    spacing: 6,
-    runSpacing: 4,
-    children: [
+  Widget build(BuildContext context) {
+    final badges = [
       for (final (nutrient, amount) in [
         (NutrientStyle.protein, protein),
         (NutrientStyle.fat, fat),
@@ -43,6 +43,18 @@ class NutrientBadges extends StatelessWidget {
             ),
           ),
         ),
-    ],
-  );
+    ];
+    if (singleLine) {
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 6,
+          children: badges,
+        ),
+      );
+    }
+    return Wrap(spacing: 6, runSpacing: 4, children: badges);
+  }
 }

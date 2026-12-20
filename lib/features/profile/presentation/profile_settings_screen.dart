@@ -120,7 +120,7 @@ class ProfileSettingsScreen extends StatelessWidget {
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('Данные активности'),
-                      subtitle: const Text('Samsung Health и Health Connect'),
+                      subtitle: const Text('Samsung Health'),
                       onTap: () async {
                         await showModalBottomSheet<void>(
                           context: context,

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../health/data/backup_api.dart';
 import '../../health/domain/models.dart';
 
 class FoodCatalog {
@@ -20,7 +21,7 @@ class FoodCatalog {
         .get(
           uri,
           headers: {
-            'User-Agent': 'ANVIA/1.0 (https://github.com/4oys/health_app_ui)',
+            'User-Agent': 'ANVIA/1.0 (https://github.com/4oys/health_app_2.0)',
           },
         )
         .timeout(const Duration(seconds: 15));
@@ -31,9 +32,17 @@ class FoodCatalog {
     return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
   }
 
+  Uri _endpoint(String host, String path, Map<String, String> query) {
+    final server = BackupApi.endpoint;
+    if (server?.scheme == 'https') {
+      return server!.replace(path: '/catalog$path', queryParameters: query);
+    }
+    return Uri.https(host, path, query);
+  }
+
   Future<List<Product>> search(String query) async {
     final data = await _get(
-      Uri.https('search.openfoodfacts.org', '/search', {
+      _endpoint('search.openfoodfacts.org', '/search', {
         'q': query,
         'page_size': '12',
         'langs': 'ru,en',
@@ -54,7 +63,7 @@ class FoodCatalog {
 
   Future<Product?> barcode(String code) async {
     final data = await _get(
-      Uri.https('world.openfoodfacts.org', '/api/v2/product/$code.json', {
+      _endpoint('world.openfoodfacts.org', '/api/v2/product/$code.json', {
         'fields': _productFields,
       }),
       allowMissing: true,

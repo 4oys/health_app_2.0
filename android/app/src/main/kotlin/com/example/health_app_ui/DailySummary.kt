@@ -86,10 +86,10 @@ internal object DailySummary {
                 val stepLine = steps?.let {
                     val remaining = (totals.stepGoal - it).coerceAtLeast(0)
                     if (remaining == 0) "Шаги: $it из ${totals.stepGoal}, цель выполнена"
-                    else "Шаги: $it из ${totals.stepGoal}, осталось $remaining"
+                    else "Шаги: осталось $remaining шагов ($it из ${totals.stepGoal})"
                 }
                 val spentLine = activity.calories?.let { "Потрачено: $it ккал" }
-                val lines = listOfNotNull(calorieLine, spentLine, totals.waterLine, stepLine)
+                val lines = listOfNotNull(stepLine, calorieLine, spentLine, totals.waterLine)
                 Reminders.notify(context, ID, "Итоги дня", lines.joinToString("\n"))
             } finally {
                 pending.finish()

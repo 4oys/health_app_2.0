@@ -1,3 +1,29 @@
 backup.example.org {
-	reverse_proxy 127.0.0.1:8080
+	@food_search {
+		method GET
+		path /catalog/search
+	}
+	handle @food_search {
+		uri strip_prefix /catalog
+		reverse_proxy https://search.openfoodfacts.org {
+			header_up Host search.openfoodfacts.org
+			header_up -Authorization
+			header_up -Cookie
+		}
+	}
+	@food_barcode {
+		method GET
+		path_regexp ^/catalog/api/v2/product/[0-9]{1,32}\.json$
+	}
+	handle @food_barcode {
+		uri strip_prefix /catalog
+		reverse_proxy https://world.openfoodfacts.org {
+			header_up Host world.openfoodfacts.org
+			header_up -Authorization
+			header_up -Cookie
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:8080
+	}
 }

@@ -181,6 +181,7 @@ class AppCard extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(18),
+    this.outline,
   });
   static const radius = BorderRadius.all(Radius.circular(16));
   static RoundedRectangleBorder shape(AppColors colors) =>
@@ -191,10 +192,11 @@ class AppCard extends StatelessWidget {
 
   final Widget child;
   final EdgeInsets padding;
+  final BorderSide? outline;
   @override
   Widget build(BuildContext context) => Material(
     color: context.colors.card,
-    shape: shape(context.colors),
+    shape: shape(context.colors).copyWith(side: outline),
     clipBehavior: Clip.antiAlias,
     child: Padding(
       padding: padding,

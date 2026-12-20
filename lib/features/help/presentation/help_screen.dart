@@ -112,10 +112,9 @@ class HelpScreen extends StatelessWidget {
           _HelpQuestion(
             question: 'Откуда берутся шаги и потраченные калории?',
             answer:
-                'Откройте «Данные активности» в настройках ANVIA и подключите Samsung Health '
-                'или Health Connect. Шаги, пульс и сон берутся из Health Connect, если '
-                'там есть записи за день, иначе используется Samsung Health. Потраченные '
-                'калории берутся из Samsung Health.',
+                'ANVIA может получать шаги и потраченные калории из Samsung Health. '
+                'Чтобы подключить его, откройте «Данные активности» в настройках ANVIA '
+                'и разрешите доступ к этим данным.',
           ),
           SizedBox(height: 12),
           _HelpQuestion(

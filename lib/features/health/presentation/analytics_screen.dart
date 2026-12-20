@@ -32,6 +32,21 @@ class AnalyticsScreen extends StatefulWidget {
 
 class _AnalyticsScreenState extends State<AnalyticsScreen> {
   int period = 1;
+  DateTimeRange? _customWeightRange;
+
+  Future<void> _chooseWeightRange(DateTimeRange current) async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final range = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(1900),
+      lastDate: today,
+      initialDateRange: current,
+      saveText: 'Показать',
+    );
+    if (mounted && range != null) {
+      setState(() => _customWeightRange = range);
+    }
+  }
 
   bool _exporting = false;
 
@@ -97,11 +112,23 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
     final targets = HealthCalculations.nutritionTargets(widget.user);
     final now = DateTime.now();
-    final periodDays = [7, 30, 90, 365][period];
-    final cutoff = DateTime(now.year, now.month, now.day - periodDays + 1);
-    final weights = widget.weights
-        .where((record) => !record.date.isBefore(cutoff))
-        .toList();
+    final periodDays = [7, 30, 365][period];
+    final weightRange =
+        _customWeightRange ??
+        DateTimeRange(
+          start: DateUtils.addDaysToDate(now, 1 - periodDays),
+          end: DateUtils.dateOnly(now),
+        );
+    final endExclusive = DateUtils.addDaysToDate(weightRange.end, 1);
+    final weights =
+        widget.weights
+            .where(
+              (record) =>
+                  !record.date.isBefore(weightRange.start) &&
+                  record.date.isBefore(endExclusive),
+            )
+            .toList()
+          ..sort((a, b) => a.date.compareTo(b.date));
     final week = [
       for (var offset = -6; offset <= 0; offset++)
         DateTime(widget.date.year, widget.date.month, widget.date.day + offset),
@@ -123,16 +150,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       children: [
         Text('Аналитика и здоровье', style: theme.headlineMedium),
         const SizedBox(height: 16),
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Индекс массы тела', style: theme.titleMedium),
-              Text(bmi.toStringAsFixed(1), style: theme.headlineMedium),
-              Text(HealthCalculations.bmiStatus(bmi)),
-            ],
-          ),
-        ),
+        _BmiCard(value: bmi),
         const SizedBox(height: 12),
         AppCard(
           child: Column(
@@ -144,38 +162,52 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 'Текущий вес: ${widget.user.weightKg.toStringAsFixed(1)} кг',
               ),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
+              Row(
                 children: [
-                  for (final (index, label) in [
-                    'Неделя',
-                    'Месяц',
-                    '3 месяца',
-                    'Год',
-                  ].indexed)
-                    ChoiceChip(
-                      label: Text(label),
-                      selected: period == index,
-                      onSelected: (_) => setState(() => period = index),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: SegmentedButton<int>(
+                          segments: const [
+                            ButtonSegment(value: 0, label: Text('Неделя')),
+                            ButtonSegment(value: 1, label: Text('Месяц')),
+                            ButtonSegment(value: 2, label: Text('Год')),
+                          ],
+                          showSelectedIcon: false,
+                          emptySelectionAllowed: _customWeightRange != null,
+                          selected: _customWeightRange == null ? {period} : {},
+                          onSelectionChanged: (selection) {
+                            if (selection.isEmpty) return;
+                            setState(() {
+                              period = selection.single;
+                              _customWeightRange = null;
+                            });
+                          },
+                        ),
+                      ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Выбрать даты',
+                    icon: const Icon(Icons.date_range_outlined),
+                    onPressed: () => _chooseWeightRange(weightRange),
+                  ),
                 ],
               ),
+              if (_customWeightRange != null)
+                Text(
+                  '${MaterialLocalizations.of(context).formatCompactDate(weightRange.start)} — '
+                  '${MaterialLocalizations.of(context).formatCompactDate(weightRange.end)}',
+                  style: theme.bodySmall,
+                ),
               const SizedBox(height: 12),
               if (weights.isEmpty)
                 const Text('За этот период взвешиваний нет.')
-              else if (weights.length == 1)
-                Text(
-                  'Одно взвешивание: ${weights.single.kg.toStringAsFixed(1)} кг. Добавьте ещё одно для графика.',
-                )
               else ...[
-                _InteractiveWeightChart(weights: weights),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(_dayLabel(weights.first.date)),
-                    Text(_dayLabel(weights.last.date)),
-                  ],
-                ),
+                Text('Вес, кг', style: theme.labelSmall),
+                _InteractiveWeightChart(weights: weights, range: weightRange),
               ],
               const SizedBox(height: 10),
               FilledButton.tonalIcon(
@@ -471,10 +503,68 @@ class _WeightDialogState extends State<_WeightDialog> {
   );
 }
 
+class _BmiCard extends StatelessWidget {
+  const _BmiCard({required this.value});
+
+  final double value;
+
+  static const _scale = [
+    (12.0, Color(0xFF3D81CB)),
+    (18.5, Color(0xFF3FAF87)),
+    (22.0, Color(0xFF449D5D)),
+    (25.0, Color(0xFFE2A321)),
+    (28.0, Color(0xFFE47A27)),
+    (30.0, Color(0xFFD04A44)),
+    (40.0, Color(0xFFAB3347)),
+  ];
+
+  Color get _accent {
+    final weight = value.clamp(_scale.first.$1, _scale.last.$1);
+    for (var index = 1; index < _scale.length; index++) {
+      final (end, endColor) = _scale[index];
+      if (weight <= end) {
+        final (start, startColor) = _scale[index - 1];
+        return Color.lerp(
+          startColor,
+          endColor,
+          (weight - start) / (end - start),
+        )!;
+      }
+    }
+    return _scale.last.$2;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final bmi = value.toStringAsFixed(1).replaceFirst('.', ',');
+    final status = HealthCalculations.bmiStatus(value);
+    return AppCard(
+      outline: BorderSide(color: _accent, width: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Индекс массы тела', style: theme.titleMedium),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(bmi, style: theme.headlineMedium),
+              Text(status),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _InteractiveWeightChart extends StatefulWidget {
-  const _InteractiveWeightChart({required this.weights});
+  const _InteractiveWeightChart({required this.weights, required this.range});
 
   final List<WeightRecord> weights;
+  final DateTimeRange range;
 
   @override
   State<_InteractiveWeightChart> createState() =>
@@ -491,6 +581,13 @@ class _InteractiveWeightChartState extends State<_InteractiveWeightChart> {
       (record) => record.date == _selectedDate,
     );
     final record = selected < 0 ? null : weights[selected];
+    final values = weights.map((record) => record.kg).toList()..sort();
+    final minimum = (values.first - .25).floorToDouble();
+    final maximum = (values.last + .25).ceilToDouble();
+    final tickStep = ((maximum - minimum) / 4).ceilToDouble();
+    final upper = minimum + tickStep * 4;
+    final axisStyle = Theme.of(context).textTheme.labelSmall;
+    final dates = MaterialLocalizations.of(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -499,10 +596,17 @@ class _InteractiveWeightChartState extends State<_InteractiveWeightChart> {
           label:
               'График веса. С ${weights.first.kg.toStringAsFixed(1)} до ${weights.last.kg.toStringAsFixed(1)} кг',
           child: SizedBox(
-            height: 110,
+            height: 172,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final points = _weightPoints(weights, constraints.biggest);
+                final size = constraints.biggest;
+                final points = _weightPoints(
+                  weights,
+                  widget.range,
+                  size,
+                  minimum,
+                  upper,
+                );
                 return GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTapUp: (details) {
@@ -520,12 +624,49 @@ class _InteractiveWeightChartState extends State<_InteractiveWeightChart> {
                       setState(() => _selectedDate = weights[index].date);
                     }
                   },
-                  child: CustomPaint(
-                    painter: _WeightChart(points, selected, context.colors),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CustomPaint(
+                        painter: _WeightChart(points, selected, context.colors),
+                      ),
+                      for (var index = 0; index <= 4; index++)
+                        Positioned(
+                          top:
+                              _chartPadding +
+                              (size.height - 2 * _chartPadding) * index / 4 -
+                              7,
+                          left: 0,
+                          child: Text(
+                            '${(upper - tickStep * index).round()}',
+                            style: axisStyle,
+                          ),
+                        ),
+                    ],
                   ),
                 );
               },
             ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(
+            left: _chartLeft,
+            right: _chartPadding,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                dates.formatShortMonthDay(widget.range.start),
+                style: axisStyle,
+              ),
+              if (!DateUtils.isSameDay(widget.range.start, widget.range.end))
+                Text(
+                  dates.formatShortMonthDay(widget.range.end),
+                  style: axisStyle,
+                ),
+            ],
           ),
         ),
         if (record != null)
@@ -547,23 +688,33 @@ class _InteractiveWeightChartState extends State<_InteractiveWeightChart> {
   }
 }
 
-const _chartPadding = 8.0;
+const _chartPadding = 12.0;
+const _chartLeft = 32.0;
 
-List<Offset> _weightPoints(List<WeightRecord> weights, Size size) {
-  final sorted = weights.map((record) => record.kg).toList()..sort();
-  final minimum = sorted.first - .5;
-  final range = sorted.last + .5 - minimum;
-  final span = weights.last.date.difference(weights.first.date).inMinutes;
+int _weightDay(DateTime date) =>
+    DateTime.utc(date.year, date.month, date.day).millisecondsSinceEpoch ~/
+    Duration.millisecondsPerDay;
+
+List<Offset> _weightPoints(
+  List<WeightRecord> weights,
+  DateTimeRange period,
+  Size size,
+  double minimum,
+  double maximum,
+) {
+  final start = _weightDay(period.start);
+  final span = _weightDay(period.end) - start;
   return [
     for (final record in weights)
       Offset(
-        _chartPadding +
-            (size.width - 2 * _chartPadding) *
-                record.date.difference(weights.first.date).inMinutes /
-                span,
+        _chartLeft +
+            (size.width - _chartLeft - _chartPadding) *
+                (span == 0 ? .5 : (_weightDay(record.date) - start) / span),
         size.height -
             _chartPadding -
-            (size.height - 2 * _chartPadding) * (record.kg - minimum) / range,
+            (size.height - 2 * _chartPadding) *
+                (record.kg - minimum) /
+                (maximum - minimum),
       ),
   ];
 }
@@ -583,14 +734,19 @@ class _WeightChart extends CustomPainter {
       ..strokeWidth = 2
       ..style = PaintingStyle.stroke;
     final dot = Paint()..color = colors.green;
-    for (var i = 0; i < 4; i++) {
-      final y = _chartPadding + (size.height - 2 * _chartPadding) * i / 3;
+    for (var i = 0; i <= 4; i++) {
+      final y = _chartPadding + (size.height - 2 * _chartPadding) * i / 4;
       canvas.drawLine(
-        Offset(_chartPadding, y),
+        Offset(_chartLeft, y),
         Offset(size.width - _chartPadding, y),
         guide,
       );
     }
+    canvas.drawLine(
+      const Offset(_chartLeft, _chartPadding),
+      Offset(_chartLeft, size.height - _chartPadding),
+      guide,
+    );
     final path = Path()..moveTo(points.first.dx, points.first.dy);
     for (final point in points.skip(1)) {
       path.lineTo(point.dx, point.dy);

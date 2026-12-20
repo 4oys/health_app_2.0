@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme.dart';
+import '../../health/domain/calculations.dart';
 import '../../health/domain/models.dart';
 import 'meal_icon.dart';
 import 'nutrient_badges.dart';
@@ -202,6 +203,15 @@ class _DiaryScreenState extends State<DiaryScreen> {
                               : '${kcal.round()} ккал',
                           style: TextStyle(color: context.colors.muted),
                         ),
+                        if (entries.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          NutrientBadges(
+                            singleLine: true,
+                            protein: HealthCalculations.totalProtein(entries),
+                            fat: HealthCalculations.totalFat(entries),
+                            carbs: HealthCalculations.totalCarbs(entries),
+                          ),
+                        ],
                       ],
                     ),
                   ),

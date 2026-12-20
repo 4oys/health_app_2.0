@@ -15,7 +15,7 @@ import 'features/health/data/device_services.dart';
 import 'features/health/domain/calculations.dart';
 import 'features/health/domain/models.dart';
 import 'features/health/presentation/analytics_screen.dart';
-import 'features/profile/presentation/nutrition_targets_dialog.dart';
+import 'features/profile/presentation/nutrition_program_card.dart';
 import 'features/profile/presentation/profile_settings_screen.dart';
 
 void main() {
@@ -1458,7 +1458,6 @@ class ProfileScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final targets = HealthCalculations.nutritionTargets(user);
     final bmi = HealthCalculations.bmi(user.weightKg, user.heightCm);
     final remaining = (user.weightKg - user.targetKg).abs();
     final targetNote = remaining < 0.05
@@ -1588,62 +1587,9 @@ class ProfileScreen extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 14),
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Моя программа',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              Chip(label: Text(user.goal.title)),
-              Text('${targets.calories} ккал в день'),
-              if (user.manualCalorieTarget != null)
-                const Text('Калории заданы вручную'),
-              Text(
-                'Белки ${targets.protein} г · Жиры ${targets.fat} г · Углеводы ${targets.carbs} г',
-              ),
-              if (user.manualMacroTargets != null)
-                const Text('БЖУ заданы вручную'),
-              TextButton.icon(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => NutritionTargetsDialog(
-                    user: user,
-                    onSave: onNutritionTargetsChanged,
-                  ),
-                ),
-                icon: const Icon(Icons.edit_outlined),
-                label: const Text('Изменить КБЖУ'),
-              ),
-              if (user.manualCalorieTarget == null)
-                TextButton(
-                  onPressed: () => showDialog<void>(
-                    context: context,
-                    builder: (context) => AlertDialog(
-                      title: const Text('Как рассчитана цель'),
-                      content: Text(
-                        user.age < 18 || targets.restingEnergy <= 0
-                            ? 'Уточните данные профиля для персонального расчёта.'
-                            : 'Расход в покое по Миффлину — Сан Жеору: '
-                                  '${targets.restingEnergy.round()} ккал.\n'
-                                  'Коэффициент активности: ${targets.activityFactor}.\n'
-                                  'Поправка по цели: ${targets.adjustment} ккал.\n'
-                                  'Итоговая цель: ${targets.calories} ккал в день.',
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Закрыть'),
-                        ),
-                      ],
-                    ),
-                  ),
-                  child: const Text('Как рассчитана цель'),
-                ),
-            ],
-          ),
+        NutritionProgramCard(
+          user: user,
+          onTargetsChanged: onNutritionTargetsChanged,
         ),
       ],
     );
